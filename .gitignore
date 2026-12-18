@@ -17,3 +17,4 @@ __pycache__/
 *.AppImage
 .DS_Store
 Thumbs.db
+/SonicCD/
