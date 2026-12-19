@@ -205,11 +205,11 @@ static void test_standard_and_ttz_band_bindings(void)
     world.background_line_scroll_valid = 1;
     world.background_line_scroll_helper_address = 0x202DAC;
     world.background_line_scroll_table_address = 0x23F71C;
-    put_be16(main_ram + 0xF704, 64);
+    put_be16(main_ram + 0x1932, 64);
     CHECK(segacd_world_background_band_at(&world, 50, &band) == SEGACD_WORLD_OK);
     CHECK(band.mode == SEGACD_WORLD_BG_LINE_SCROLL && band.static_x &&
-          band.section_index == 50 && band.camera_address == 0x00FFF704 &&
-          band.camera_y_copy_offset == 0xF704 && band.camera_y == 64 &&
+          band.section_index == 50 && band.camera_address == 0x00FF192E &&
+          band.camera_y_copy_offset == 0x1932 && band.camera_y == 64 &&
           band.line_scroll_table_address == 0x23F71C);
     world.background_source_valid = 1;
     world.background_line_scroll_valid = 0;

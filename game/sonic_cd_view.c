@@ -2,6 +2,7 @@
 #include "sonic_cd_culls.h"
 
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 _Static_assert(SEGACD_VIEW_MAX_ENTRIES >= 15 + 2 * (SEGACD_CULL_MAX_SITES+SEGACD_VIEW_MAX_OTHER_CULLS),
@@ -677,6 +678,20 @@ static int discover_sites(const SegaCDViewSnapshot *s,M68kStepEntry *entries,
     return 1;
 }
 
+/* "Easy on the Eyes" fork: the original program already keeps objects from at
+ * least 128 pixels left of its camera to at least 513 right of it. A view with
+ * up to 64 more pixels on each side (16:9 has 39; at a stage's left edge both
+ * open to the right) lies inside of that, so its objects need no earlier start
+ * and behave exactly as in the original. Earlier ones are not harmless: in
+ * Collision Chaos 1 Amy's art replaced the title card's letters.
+ * EOTE_OBJECTS=early brings the old rule back, for recordings made with it. */
+static unsigned segacd_view_chunk_margin(unsigned margin)
+{
+    const char *rule=getenv("EOTE_OBJECTS");
+    if(margin<=64u&&!(rule&&!strcmp(rule,"early")))return 0;
+    return ((margin+127u)/128u)*128u;
+}
+
 int segacd_view_configure(SegaCDView *view,const SegaCDViewSnapshot *snapshot,
                           unsigned requested_width,
                           SegaCDViewQueueCapture capture,void *capture_user)
@@ -705,7 +720,7 @@ int segacd_view_configure_observed(SegaCDView *view,
         return 0;
     margin=(requested_width-320u)/2u;
     effective_width=320u+2u*margin;
-    chunk_margin=((margin+127u)/128u)*128u;
+    chunk_margin=segacd_view_chunk_margin(margin);
     if(effective_width>32767u||0x0300u+2u*chunk_margin>32767u)return 0;
     if(effective_width>320u) {
         memset(entries,0,sizeof entries);

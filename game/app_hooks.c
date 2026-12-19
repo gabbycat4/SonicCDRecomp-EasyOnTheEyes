@@ -7,6 +7,8 @@
 #include "eote_state.h"
 #include "eote_slots.h"
 #include "eote_menu.h"
+#include "eote_layers.h"
+#include "eote_pictures.h"
 #include "original_inputs.h"
 #include <string.h>
 static int accept_bios(const uint8_t *bytes,size_t size)
@@ -36,6 +38,7 @@ static int view_prepare(void *v,unsigned w)
         if(eote_state_selftest_init()>0)tested=eote_state_selftest_frame(machine)!=0;
         else if(eote_slots_test_init()>0)tested=eote_slots_test_frame(machine)!=0;
     }
+    if(eote_layers_checking())segacd_widescreen_compare(v);
     eote_menu_between_frames(machine);
     return segacd_widescreen_prepare(v,w);
 }
@@ -58,5 +61,5 @@ const SegaCDAppTitle segacd_app_title={
     segacd_app_program,segacd_app_bind_original,accept_bios,accept_disc,
     install_services,
     view_create,view_prepare,view_frame,view_stats,view_destroy,
-    segacd_standalone_services_stats,&eote_menu
+    segacd_standalone_services_stats,&eote_menu,&eote_pictures
 };

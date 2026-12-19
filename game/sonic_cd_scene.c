@@ -228,6 +228,8 @@ static SegaCDSceneStatus emit_piece(WalkContext *w,uint8_t priority,
         out.screen_relative=(uint8_t)(camera_mode==0);
         out.x=(int16_t)(x-128);
         out.y=(int16_t)(y-128);
+        out.origin_x=(int16_t)(origin_x-128u);
+        out.origin_y=(int16_t)(origin_y-128u);
         out.sat_x=(uint16_t)((uint16_t)x&0x01FFu);
         if(out.sat_x==0)out.sat_x=1;
         out.sat_y=(uint16_t)y;

@@ -485,9 +485,17 @@ SegaCDWorldResult segacd_world_background_band_at(
         result.vertical_index_mask = 0x07FF;
         result.section_id = 0;
         result.static_x = 1;
-        result.camera_address = 0x00FF0000u + 0xF704u;
-        result.camera_y_copy_offset = 0xF704;
-        result.camera_y = be16(map->main_ram + 0xF704);
+        /* Tidal Tempest: the whole background has one camera, the copy of
+           $F708/$F70C that its tile drawing uses too. Its layouts repeat
+           every 512 pixels, so the plane's own wrap is right at any place,
+           also left of the level's start; the water ripple is already in the
+           live line scroll. */
+        if (!span_ok(map->main_ram_size, 0x192E, 8)) return SEGACD_WORLD_INVALID;
+        result.camera_address = 0x00FF192Eu;
+        result.camera_x_copy_offset = 0x192E;
+        result.camera_y_copy_offset = 0x1932;
+        result.camera_x = be16(map->main_ram + 0x192E);
+        result.camera_y = be16(map->main_ram + 0x1932);
         result.line_scroll_table_address =
             map->background_line_scroll_table_address;
         *band_out = result;
@@ -593,8 +601,10 @@ static SegaCDWorldResult world_block_at(const SegaCDWorldMap *map,
     word = be16(chunk + word_index * 2);
     block_id = word & 0x03FF;
     block_offset = MAIN_RAM_BLOCKS + (size_t)block_id * BLOCK_BYTES;
-    if (block_id >= map->block_count ||
-        !span_ok(map->main_ram_size, block_offset, BLOCK_BYTES)) return SEGACD_WORLD_INVALID;
+    /* Some chunks name blocks behind the level's own (R42A and 14 others). The
+       game has no check: it draws what stands there in its block memory, which
+       holds all 1024 numbers. So does this. */
+    if (!span_ok(map->main_ram_size, block_offset, BLOCK_BYTES)) return SEGACD_WORLD_INVALID;
     memset(&result, 0, sizeof(result));
     result.word = word;
     result.block_id = block_id;

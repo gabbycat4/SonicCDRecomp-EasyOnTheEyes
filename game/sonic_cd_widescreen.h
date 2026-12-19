@@ -26,6 +26,8 @@ int segacd_widescreen_prepare(SegaCDWidescreen *, unsigned width);
 int segacd_widescreen_refreshing(const SegaCDWidescreen *);
 unsigned segacd_widescreen_spawn_margin(const SegaCDWidescreen *);
 int segacd_widescreen_restored(SegaCDWidescreen *, unsigned spawn_margin);
+/* Check the middle of the last wide picture against the original one. */
+void segacd_widescreen_compare(SegaCDWidescreen *);
 SegaCDWidescreenState segacd_widescreen_state(const SegaCDWidescreen *);
 /* Time travel and supported level initialization retain the expanded canvas;
  * other original-only scenes remain centered. Returns an immutable frame

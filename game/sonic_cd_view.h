@@ -97,7 +97,7 @@ void segacd_view_init(SegaCDView *view);
  * Main RAM is read only during configuration. Width must be 320 through
  * SEGACD_SONIC_CD_MAX_VIEW_WIDTH so all signed-word spawn bounds fit. Pixel margin is
  * floor((width-320)/2); the spawn/despawn margin is rounded up to 128-pixel
- * source chunks. Odd width differences round down to the largest symmetric
+ * source chunks, and is zero up to a pixel margin of 64. Odd width differences round down to the largest symmetric
  * even-width view. Any missing or
  * ambiguous source anchor/site clears the module and returns 0. */
 int segacd_view_configure(SegaCDView *view,

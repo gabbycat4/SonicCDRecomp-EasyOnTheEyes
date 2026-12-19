@@ -7,7 +7,11 @@
  * so that they can be moved without showing a hole.
  *
  * The background is kept by its own rows, not by lines of the screen: every
- * row has its own place and its own step since the last frame. */
+ * row has its own place and its own step since the last frame. *
+ * The sprites are kept piece by piece, each with the step of its own object.
+ * In a picture between the last frame (phase 0) and this one (phase 1) a thing
+ * stands at: its place now - its step x (1 - phase). Planes: + the step of
+ * their camera x (1 - phase). */
 #ifndef EOTE_LAYERS_H
 #define EOTE_LAYERS_H
 #include "sonic_cd_render.h"
@@ -15,7 +19,10 @@
 enum { EOTE_LAYER_MARGIN=24, EOTE_LAYER_MAX_WIDTH=512, EOTE_LAYER_LINES=224,
        EOTE_LAYER_ROWS=EOTE_LAYER_LINES+2*EOTE_LAYER_MARGIN,
        EOTE_LAYER_STRIDE=EOTE_LAYER_MAX_WIDTH+2*EOTE_LAYER_MARGIN };
+enum { EOTE_SPRITES=256, EOTE_CELL=32, EOTE_CELLS_A_ROW=16, EOTE_ATLAS=EOTE_CELL*EOTE_CELLS_A_ROW };
+typedef struct { int16_t x,y,w,h,dx,dy; int high; } EoteSprite; /* cell n belongs to sprite n */
 typedef struct {
+    uint64_t version;                    /* another number for every frame */
     int ok;                              /* the layers make exactly the game's picture */
     int cut;                             /* nothing may move from the last frame to this one */
     unsigned width;
@@ -29,10 +36,21 @@ typedef struct {
     uint32_t foreground[2][EOTE_LAYER_ROWS*EOTE_LAYER_STRIDE];
     uint32_t background[2][EOTE_LAYER_ROWS*EOTE_LAYER_STRIDE];
     uint32_t sprites[2][EOTE_LAYER_LINES*EOTE_LAYER_MAX_WIDTH];
+    /* the same sprites in pieces, the front one first */
+    int sprite_count;
+    EoteSprite sprite[EOTE_SPRITES];
+    uint32_t atlas[EOTE_ATLAS*EOTE_ATLAS];
 } EoteLayers;
 
 /* EOTE_LAYERS_CHECK=file.csv: build and check the layers of every frame. */
-int  eote_layers_wanted(void);
+int  eote_layers_checking(void);
+/* Layers for pictures in between (main thread, between two frames). */
+void eote_layers_enable(int on);
+int  eote_layers_wanted(void);           /* one of the two */
+/* Between two frames, main thread: the layers of the frame that just ended.
+ * They stay as they are while the next frame runs on another thread. */
+void eote_layers_publish(void);
+const EoteLayers *eote_layers_shown(void); /* NULL: show the game's own picture */
 /* Each active line of a frame, after the line was drawn. */
 void eote_layers_line(unsigned line,const GVDP *vdp);
 /* After the last line. picture: the wide picture (width x 224), or NULL when
@@ -41,5 +59,6 @@ void eote_layers_frame(const SegaCDRender *render,const GVDP *vdp,
                        const uint32_t *picture,uint64_t frame);
 /* The machine was replaced (a loaded state). */
 void eote_layers_forget(void);
+void eote_layers_hide(void);             /* main thread: nothing to show any more */
 void eote_layers_report(void);
 #endif

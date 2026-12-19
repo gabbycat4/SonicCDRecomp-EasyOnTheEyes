@@ -80,6 +80,7 @@ typedef struct {
     uint8_t slot_kind;
     uint8_t native_sat_emitted;
     uint8_t sat_index;    /* 0..79, or FF when native code reaches the cap first */
+    int16_t origin_x, origin_y; /* the object's own place, as x and y */
 } SegaCDScenePiece;
 
 typedef struct {

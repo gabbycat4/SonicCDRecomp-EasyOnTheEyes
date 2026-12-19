@@ -66,7 +66,8 @@ static void make_fixture(void)
     put_words(0x1400+0x1C,(const uint8_t[]){0x0C,0x40,2,0x80},4);
     /* Synthetic object dispatcher: ID $10 points at a ring state table.
      * An identical unrelated cull verifies that discovery follows the
-     * object/state tables instead of selecting the first byte match. */
+     * object/state tables instead of selecting the first byte match. Both are
+     * widened: an object's own check must never be nearer than the spawner. */
     put_words(0x2000,(const uint8_t[]){0xD0,0x40,0xD0,0x40,0x43,0xF9,
         0x00,0x20,0x21,0x00,0x22,0x71,0x00,0xFC,0x4E,0x91},16);
     put_words(0x2100+60,(const uint8_t[]){0x00,0x20,0x22,0x00},4);
@@ -140,7 +141,7 @@ static int unit_operators(void)
     SegaCDView view;M68kStepContext c;const M68kStepModule *m;
     const M68kStepEntry *e;segacd_view_init(&view);make_fixture();captured=0;
     CHECK(module_for_observers(&view,640));m=segacd_view_module(&view);
-    CHECK(m&&m->count==17&&m68k_step_module_valid(m));
+    CHECK(m&&m->count==19&&m68k_step_module_valid(m));
 
     e=entry_opcode(m,0x9678,0xF700);CHECK(e);
     {
@@ -430,13 +431,14 @@ static int unit_operators(void)
     /* Early ring groups must survive the widened spawn horizon. Their
      * separate inline deletion check uses the same expanded world bounds. */
     {
-        const M68kStepEntry *sub=NULL,*cmp=NULL;
+        const M68kStepEntry *sub=NULL,*cmp=NULL;int decoy=0;
         for(size_t i=0;i<m->count;++i) {
             const M68kStepEntry *q=&m->entries[i];
             if(q->pc==WORD_BASE+0x2312u)sub=q;
             if(q->pc==WORD_BASE+0x231Cu)cmp=q;
-            CHECK(q->pc!=WORD_BASE+0x2412u&&q->pc!=WORD_BASE+0x241Cu);
+            decoy+=q->pc==WORD_BASE+0x2412u||q->pc==WORD_BASE+0x241Cu;
         }
+        CHECK(decoy==2);
         CHECK(sub&&cmp&&sub->words[0]==0x0441&&cmp->words[0]==0x0C40);
         M68kStepBus bus={0};Bus user={fixture,sizeof fixture};
         bus.fetch16=fetch16;m68k_step_init(&c,&bus,&user);
@@ -475,7 +477,14 @@ static int short_cleanup_guards(void)
           sites.sites[1].cleanup_pc==WORD_BASE+0x2800u);
     segacd_view_init(&view);
     CHECK(segacd_view_configure(&view,&s,640,NULL,NULL));
-    CHECK(segacd_view_module(&view)->count==17u); /* No queue/SAT observers. */
+    CHECK(segacd_view_module(&view)->count==19u); /* No queue/SAT observers. */
+    /* Up to 64 pixels a side lie inside of the original object range. */
+    segacd_view_init(&view);
+    CHECK(segacd_view_configure(&view,&s,398,NULL,NULL)&&view.chunk_margin==0u);
+    segacd_view_init(&view);
+    CHECK(segacd_view_configure(&view,&s,448,NULL,NULL)&&view.chunk_margin==0u);
+    segacd_view_init(&view);
+    CHECK(segacd_view_configure(&view,&s,450,NULL,NULL)&&view.chunk_margin==128u);
     /* A different full displacement is not this source window, even if its
      * low byte matches. Never widen a different object field by accident. */
     put16(fixture+0x3002,0x0136u);

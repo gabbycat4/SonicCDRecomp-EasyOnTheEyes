@@ -124,6 +124,9 @@ static int time_warp_program(void)
         "085100e9f6065321621b97ee7d4773bfcb5ae8ce8f16344f7e130f4bdc576cc6");
 }
 
+static int background_known(const SegaCDWorldMap *map)
+{return map->background_source_valid || map->background_line_scroll_valid;}
+
 static void raster(void *user, const SegaCDMachine *machine, unsigned line)
 {
     SegaCDWidescreen *w=(SegaCDWidescreen *)user;
@@ -136,7 +139,7 @@ static void raster(void *user, const SegaCDMachine *machine, unsigned line)
         w->native_world=!w->time_warp && w->installed &&
             segacd_world_map_init(&w->world,w->word,
                                   sizeof w->word,w->ram,sizeof w->ram) &&
-            w->world.background_source_valid;
+            background_known(&w->world);
         if (w->native_world && !w->refresh_waiting &&
             !segacd_view_spawn_refresh_pending(&w->view)) {
             unsigned base=(machine->vdp.reg[5]&0x7eu)<<9;
@@ -257,14 +260,16 @@ int segacd_widescreen_prepare(SegaCDWidescreen *w, unsigned width)
     w->state=SEGACD_WIDESCREEN_ORIGINAL_SCENE;
     SegaCDWorldMap map;
     if (!segacd_world_map_init(&map,w->machine->devices.word,0x40000,g_ram,sizeof g_ram) ||
-        !map.background_source_valid) return 1;
+        !background_known(&map)) return 1;
     SegaCDViewSnapshot snapshot={w->machine->devices.word,0x40000,0x200000,
                                   g_ram,sizeof g_ram,0xff0000};
     SegaCDViewObservers observers={queue_capture,w,sat_capture,w};
     if (!segacd_view_configure_observed(&w->view,&snapshot,width,&observers)) {
         w->state=SEGACD_WIDESCREEN_UNAVAILABLE;return 1;
     }
-    if(w->view.chunk_margin>old_margin && g_ram[0xf76c]==2) {
+    /* Larger: the two passes create what is missing. Smaller (a state of the
+     * time when 16:9 made objects early): they draw the cursors back in. */
+    if(w->view.chunk_margin!=old_margin && g_ram[0xf76c]==2) {
         if(!segacd_view_request_spawn_refresh(&w->view,&snapshot)) {
             w->state=SEGACD_WIDESCREEN_UNAVAILABLE;return 1;
         }
@@ -299,6 +304,59 @@ int segacd_widescreen_prepare(SegaCDWidescreen *w, unsigned width)
     return 1;
 }
 
+/* Between two frames, for tools/eote_layers.sh: the middle of the wide picture
+ * must be the original one. Differences at the sides of the middle are meant:
+ * the score stands at the left edge, and the wide view shows sprites there
+ * that the chip drops. EOTE_LAYERS_PICTURES=folder keeps a picture now and then. */
+void segacd_widescreen_compare(SegaCDWidescreen *w)
+{
+    static FILE *out;static const char *folder;static int opened;
+    static unsigned long long checked,equal,off,pixels;
+    if(!opened) {
+        const char *path=getenv("EOTE_LAYERS_CHECK");char name[4096];
+        opened=1;folder=getenv("EOTE_LAYERS_PICTURES");
+        if(path&&snprintf(name,sizeof name,"%s.middle",path)<(int)sizeof name)out=fopen(name,"w");
+        if(out)fprintf(out,"frame,zone,act,time,wide,camera_x,camera_y,differ,x0,y0,x1,y1\n");
+    }
+    if(!w||w->width<=320||!out)return;
+    const SegaCDMachine *m=w->machine;
+    int wide=w->frame_ready&&w->completed_frame==m->frames&&m->height==224;
+    unsigned camera=((unsigned)w->ram[0x1926]<<8)|w->ram[0x1927],margin=(w->width-320)/2;
+    int differ=-1,x0=-1,y0=-1,x1=-1,y1=-1;
+    if(wide&&w->active_scene>=0&&camera>=margin&&m->width==320) {
+        const uint32_t *original=segacd_machine_pixels(m);
+        differ=0;
+        for(int y=0;original&&y<224;++y)for(int x=0;x<320;++x) {
+            if(x<112&&(y<72||y>=192))continue; /* score, time, rings, lives */
+            if(!((original[(size_t)y*GVDP_MAX_WIDTH+x]^w->pixels[(size_t)y*w->width+margin+x])&0xffffffu))continue;
+            if(!differ){x0=x1=x;y0=y;}
+            if(x<x0)x0=x;
+            if(x>x1)x1=x;
+            y1=y;++differ;
+        }
+        ++checked;equal+=!differ;off+=differ>0;pixels+=(unsigned)differ;
+    }
+    fprintf(out,"%llu,%u,%u,%u,%d,%u,%u,%d,%d,%d,%d,%d\n",(unsigned long long)m->frames,w->ram[0x1506],w->ram[0x1507],
+        w->ram[0x152e],wide,camera,((unsigned)w->ram[0x192a]<<8)|w->ram[0x192b],differ,x0,y0,x1,y1);
+    if(m->frames%1000==0) {
+        printf("[MIDDLE] frames %llu equal, %llu with differences (%llu pixels)\n",equal,off,pixels);
+        fflush(out);
+    }
+    if(folder&&m->frames%300==0) {
+        unsigned width,height,pitch;const uint32_t *p=segacd_widescreen_frame(w,&width,&height,&pitch);
+        char name[4096];FILE *f;
+        if(p&&snprintf(name,sizeof name,"%s/%06llu.ppm",folder,(unsigned long long)m->frames)<(int)sizeof name&&
+           (f=fopen(name,"wb"))!=NULL) {
+            fprintf(f,"P6 %u %u 255\n",width,height);
+            for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x) {
+                uint32_t c=*(const uint32_t *)(const void *)((const uint8_t *)p+(size_t)y*pitch+x*4u);
+                uint8_t rgb[3]={(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c};fwrite(rgb,1,3,f);
+            }
+            fclose(f);
+        }
+    }
+}
+
 int segacd_widescreen_refreshing(const SegaCDWidescreen *w)
 {return w && w->width>320 && (w->refresh_waiting || segacd_view_spawn_refresh_pending(&w->view));}
 unsigned segacd_widescreen_spawn_margin(const SegaCDWidescreen *w)
@@ -315,7 +373,7 @@ int segacd_widescreen_restored(SegaCDWidescreen *w, unsigned spawn_margin)
     w->pending=0;w->active_scene=-1;w->frame_ready=0;w->refresh_waiting=0;
     w->minimum_scene_serial=w->serial+1;
     w->restored_margin=spawn_margin;w->restored=1;
-    eote_layers_forget();
+    eote_layers_forget();eote_layers_hide();
     return 1;
 }
 

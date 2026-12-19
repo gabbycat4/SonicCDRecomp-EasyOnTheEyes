@@ -1,21 +1,93 @@
+diff --git a/runner/cd/app.c b/runner/cd/app.c
+index 0d0d917..82ca62a 100644
 --- a/runner/cd/app.c
 +++ b/runner/cd/app.c
-@@ -365,6 +365,7 @@
+@@ -212,6 +212,10 @@ static int debug_capture(void *user,const char *path,const SegaCDMachine *m)
+     if(fclose(f))ok=0;
+     return ok;
+ }
++static M68kStepResult frame_job_result;
++static void run_frame_job(void *machine)
++{frame_job_result=segacd_machine_run_frame((SegaCDMachine *)machine);}
++
+ int main(int argc,char **argv)
+ {
+     SDL_SetMainReady();
+@@ -365,7 +369,11 @@ int main(int argc,char **argv)
      GenesisPersistWriter *backup_writer=genesis_persist_create(backup_path,persisted,
          sizeof persisted,segacd_atomic_file_store);
      segacd_app_record_start(title,bios,image?segacd_image_sha256(image):NULL,persisted,settings_path);
 +    if(title->menu&&title->menu->start)title->menu->start(&machine,backup_path,settings_path);
      int quit=0,paused=0,exit_code=0;
++    GenesisWorker *frame_worker=!headless&&!debug&&title->pictures?genesis_worker_create():NULL;
++    uint32_t *shown=NULL;size_t shown_room=0;unsigned shown_width=0,shown_height=0;
++    int have_shown=0,threaded=0;
      while(!quit&&(!frame_limit||machine.frames<frame_limit)) {
          if(backup_writer&&!genesis_persist_poll(backup_writer)) {
-@@ -423,6 +424,7 @@
+             fprintf(stderr,"Backup write failed; previous save retained\n");exit_code=4;break;
+@@ -396,10 +404,24 @@ int main(int argc,char **argv)
+             segacd_app_record_frame(machine.frames,player1,player2);
+             segacd_machine_pad(&machine,0,player1);
+             segacd_machine_pad(&machine,1,player2);
+-            M68kStepResult result=segacd_machine_run_frame(&machine);
++            M68kStepResult result;
++            threaded=frame_worker&&segacd_presentation_smooth(presentation);
++            if(title->pictures)title->pictures->prepare(threaded);
++            if(threaded) {
++                /* This frame runs on the second thread. Meanwhile the main
++                 * thread shows the way from the frame before the last one to
++                 * the last one, at the display's rate. */
++                int shown_ok=1;
++                genesis_worker_start(frame_worker,run_frame_job,&machine);
++                if(have_shown)shown_ok=segacd_presentation_present(presentation,shown,
++                    (int)shown_width,(int)shown_height,(int)(shown_width*sizeof *shown));
++                genesis_worker_join(frame_worker);result=frame_job_result;
++                if(!shown_ok){fprintf(stderr,"Presentation: %s\n",SDL_GetError());exit_code=2;break;}
++            } else result=segacd_machine_run_frame(&machine);
+             if(result!=M68K_STEP_OK){fprintf(stderr,"Native execution stopped result=%u cpu=%u main=%06X sub=%06X Z80=%04X miss=%04X at Subclock=%llu\n",result,machine.coordinator.last_cpu,machine.coordinator.cpu[0].state.regs.PC,machine.coordinator.cpu[1].state.regs.PC,machine.z80.state.pc,machine.z80.miss_pc,(unsigned long long)machine.coordinator.device_time);exit_code=3;break;}
+             SegaCDNativeAudioResult ar=segacd_native_audio_finish_frame(audio,machine.frames*896040u,(uint32_t)machine.frames,!headless);
+             if(ar!=SEGACD_NATIVE_AUDIO_OK){fprintf(stderr,"Audio stopped result=%u at frame=%llu\n",ar,(unsigned long long)machine.frames);exit_code=3;break;}
++            if(title->pictures)title->pictures->publish();
+             if(machine.frames%60==0) {
+                 if(backup_writer) {
+                     if(genesis_persist_submit(backup_writer,machine.devices.backup)<0) {
+@@ -411,7 +433,23 @@ int main(int argc,char **argv)
+                 }
+             }
+         }
+-        if(!headless) {
++        if(!headless&&run&&threaded) {
++            /* Keep the frame's own picture: the next frame draws over it. */
++            unsigned width=machine.width,height=machine.height,pitch=GVDP_MAX_WIDTH*sizeof(uint32_t);
++            const uint32_t *pixels=widescreen ?
++                title->view_frame(widescreen,&width,&height,&pitch) : segacd_machine_pixels(&machine);
++            size_t need=(size_t)width*height;
++            if(need>shown_room) {
++                uint32_t *more=(uint32_t *)realloc(shown,need*sizeof *shown);
++                if(!more){fprintf(stderr,"No memory for the picture\n");exit_code=2;break;}
++                shown=more;shown_room=need;
++            }
++            have_shown=pixels!=NULL;
++            for(unsigned y=0;pixels&&y<height;++y)
++                memcpy(shown+(size_t)y*width,(const uint8_t *)pixels+(size_t)y*pitch,width*sizeof *shown);
++            shown_width=width;shown_height=height;
++        } else if(!headless) {
++            have_shown=0;
+             unsigned width=machine.width,height=machine.height,pitch=GVDP_MAX_WIDTH*sizeof(uint32_t);
+             const uint32_t *pixels=widescreen ?
+                 title->view_frame(widescreen,&width,&height,&pitch) : segacd_machine_pixels(&machine);
+@@ -423,6 +461,9 @@ int main(int argc,char **argv)
          }
          if(!run){SDL_Delay(5);continue;}
      }
++    if(frame_worker){genesis_worker_join(frame_worker);genesis_worker_destroy(frame_worker);}
++    free(shown);
 +    if(title->menu&&title->menu->stop)title->menu->stop();
      if(backup_writer) {
          if(!exit_code&&!genesis_persist_flush(backup_writer,machine.devices.backup))exit_code=4;
          if(!genesis_persist_destroy(backup_writer)&&!exit_code)exit_code=4;
+diff --git a/runner/cd/app_title.h b/runner/cd/app_title.h
+index f014b48..ddca620 100644
 --- a/runner/cd/app_title.h
 +++ b/runner/cd/app_title.h
 @@ -1,6 +1,7 @@
@@ -26,7 +98,7 @@
  
  /* A title supplies identities, content hooks and its optional renderer only. */
  typedef struct SegaCDAppServiceStats {
-@@ -8,6 +9,22 @@
+@@ -8,6 +9,34 @@ typedef struct SegaCDAppServiceStats {
      uint64_t requested,completed,declined;
      int installed;
  } SegaCDAppServiceStats;
@@ -46,20 +118,35 @@
 +    void (*start)(SegaCDMachine *,const char *backup_path,const char *settings_path);
 +    void (*stop)(void);
 +} SegaCDAppMenu;
++struct SDL_Renderer;
++/* Optional pictures between two game frames. The game then runs on a second
++ * thread. Everything here is called on the main thread. */
++typedef struct SegaCDAppPictures {
++    int (*enabled)(void);
++    void (*prepare)(int wanted);         /* before every frame: will pictures be drawn from it? */
++    void (*publish)(void);               /* the second thread has finished a frame */
++    /* Draw the picture at phase 0 (the frame before the last one published) to
++     * 1 (the last one). 0: none, show the frame's own picture. */
++    int (*draw)(struct SDL_Renderer *,double phase,int width,int height);
++    void (*reset)(void);                 /* the renderer lost its textures or ends */
++} SegaCDAppPictures;
  typedef struct SegaCDAppTitle {
      const char *name, *version, *backup_name, *settings_name, *cover;
      unsigned max_view_width;
-@@ -23,6 +40,7 @@
+@@ -23,6 +52,8 @@ typedef struct SegaCDAppTitle {
      void (*view_stats)(void *,uint64_t *,uint64_t *,uint64_t *);
      int (*view_destroy)(void *);
      int (*service_stats)(SegaCDAppServiceStats *);
 +    const SegaCDAppMenu *menu;           /* NULL: the standard menu only */
++    const SegaCDAppPictures *pictures;   /* NULL: the game's own pictures only */
  } SegaCDAppTitle;
  extern const SegaCDAppTitle segacd_app_title;
  /* Settings presentation uses the same data as the launcher/runtime. */
+diff --git a/runner/cd/audio_native.c b/runner/cd/audio_native.c
+index 6e2371a..a3772d7 100644
 --- a/runner/cd/audio_native.c
 +++ b/runner/cd/audio_native.c
-@@ -538,3 +538,69 @@
+@@ -538,3 +538,69 @@ void segacd_native_audio_get_stats(const SegaCDNativeAudio *audio,SegaCDNativeAu
      memset(out,0,sizeof *out);
      if(audio)*out=audio->stats;
  }
@@ -129,9 +216,11 @@
 +    if(t.event_count)memcpy(audio->event,p+sizeof *s+sizeof t,(size_t)t.event_count*sizeof(*audio->event));
 +    return 1;
 +}
+diff --git a/runner/cd/audio_native.h b/runner/cd/audio_native.h
+index b6579e4..6be3152 100644
 --- a/runner/cd/audio_native.h
 +++ b/runner/cd/audio_native.h
-@@ -86,5 +86,13 @@
+@@ -86,5 +86,13 @@ SegaCDNativeAudioResult segacd_native_audio_finish_frame(SegaCDNativeAudio *,
  SegaCDNativeAudioResult segacd_native_audio_flush_pending(SegaCDNativeAudio *,
                                                           int realtime);
  void segacd_native_audio_get_stats(const SegaCDNativeAudio *,SegaCDNativeAudioStats *);
@@ -145,9 +234,26 @@
 +int segacd_native_audio_load(SegaCDNativeAudio *,const void *src,size_t bytes);
  
  #endif
+diff --git a/runner/cd/presentation.c b/runner/cd/presentation.c
+index 2950995..db0960e 100644
 --- a/runner/cd/presentation.c
 +++ b/runner/cd/presentation.c
-@@ -355,6 +355,26 @@
+@@ -54,6 +54,14 @@ struct SegaCDPresentation {
+     FramePacer pacer;
+     SegaCDPresentSample *timing;
+     unsigned timing_count;
++    /* pictures in between (SegaCDAppPictures) */
++    PresentationClock clock;
++    double display_rate;
++    uint64_t rate_at;
++    unsigned long long smooth_frames,smooth_pictures,repeat_frames,smooth_dropped,smooth_late;
++    double smooth_late_max;
++    uint64_t smooth_return;
++    unsigned long long steps,steps_long; double step_max;
+ };
+ 
+ static char *copy_string(const char *value) {
+@@ -355,6 +363,26 @@ static int game_inputs_held(const SegaCDPresentation *presentation) {
             presentation->controller_left_y > 16000;
  }
  
@@ -174,7 +280,7 @@
  SegaCDPresentation *segacd_presentation_create(SDL_Window *window,
                                                 SDL_Renderer *renderer,
                                                 const char *settings_path,
-@@ -423,6 +443,16 @@
+@@ -423,6 +451,16 @@ SegaCDPresentation *segacd_presentation_create(SDL_Window *window,
      ui_config.callbacks.save_settings = persist_settings;
      ui_config.callbacks.supported_view_modes = supported_view_modes;
      ui_config.window_scale_max = 8;
@@ -191,7 +297,29 @@
      presentation->ui = segacd_presentation_ui_create(&ui_config);
      if (!presentation->ui) {
          free(presentation->timing);
-@@ -480,6 +510,9 @@
+@@ -449,6 +487,13 @@ void segacd_presentation_destroy(SegaCDPresentation *presentation) {
+         }
+         free(presentation->timing);
+     }
++    if (presentation->smooth_pictures || presentation->repeat_frames)
++        printf("[SMOOTH] display %.2f Hz: %llu frames moved in %llu pictures, %llu frames repeated; left out %llu, "
++               "late over 1 ms %llu (most %.2f ms); game frames late over 4 ms %llu of %llu (most %.2f ms)\n",
++               presentation->display_rate, presentation->smooth_frames, presentation->smooth_pictures,
++               presentation->repeat_frames, presentation->smooth_dropped, presentation->smooth_late,
++               presentation->smooth_late_max, presentation->steps_long, presentation->steps, presentation->step_max);
++    if (segacd_app_title.pictures) segacd_app_title.pictures->reset();
+     segacd_presentation_ui_destroy(presentation->ui);
+     genesis_hd_gpu_destroy(presentation->hd_gpu);
+     if (presentation->texture) SDL_DestroyTexture(presentation->texture);
+@@ -472,6 +517,7 @@ int segacd_presentation_handle_event(SegaCDPresentation *presentation,
+     if (!presentation || !event) return 0;
+     if(event->type==SDL_RENDER_TARGETS_RESET||event->type==SDL_RENDER_DEVICE_RESET){
+         genesis_hd_gpu_destroy(presentation->hd_gpu);presentation->hd_gpu=NULL;presentation->hd_checked=0;
++        if(segacd_app_title.pictures)segacd_app_title.pictures->reset();
+     }
+     was_open = segacd_presentation_ui_is_open(presentation->ui);
+     was_draining = presentation->block_until_release;
+@@ -480,6 +526,9 @@ int segacd_presentation_handle_event(SegaCDPresentation *presentation,
          int pressed = event->type == SDL_KEYDOWN;
          int slot = game_key_slot(key);
          if (slot >= 0) presentation->game_keys[slot] = pressed;
@@ -201,7 +329,84 @@
          if (map_key(key, &input)) {
              consumed = segacd_presentation_ui_handle_input(
                  presentation->ui, input, pressed, event->key.repeat != 0);
-@@ -622,7 +655,9 @@
+@@ -601,6 +650,76 @@ static int ensure_texture(SegaCDPresentation *presentation,
+     return 1;
+ }
+ 
++/* The window's display, asked again every two seconds (it may have moved). */
++static double display_rate(SegaCDPresentation *p) {
++    uint64_t now = SDL_GetPerformanceCounter();
++    if (!p->rate_at || now - p->rate_at > p->frequency * 2u) {
++        const char *fixed = getenv("EOTE_DISPLAY_RATE");
++        SDL_DisplayMode mode;
++        int display = SDL_GetWindowDisplayIndex(p->window);
++        p->display_rate = fixed && atof(fixed) > 0.0 ? atof(fixed) :
++            display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0 && mode.refresh_rate > 0 ?
++                mode.refresh_rate : 60.0;
++        p->rate_at = now;
++    }
++    return p->display_rate;
++}
++int segacd_presentation_smooth(const SegaCDPresentation *presentation) {
++    SegaCDPresentation *p = (SegaCDPresentation *)presentation;
++    return p && segacd_app_title.pictures && segacd_app_title.pictures->enabled() &&
++        !p->hd_requested && !p->settings.linear_filter && display_rate(p) >= 70.0;
++}
++/* One game frame on the display's own clock: a picture on every refresh that
++ * falls into the frame's time. plain: the frame's own picture, for frames that
++ * cannot be taken apart (menus, special stages, cuts). 0: nothing was shown. */
++static int present_smooth(SegaCDPresentation *p, SDL_Texture *plain, int width, int height) {
++    const SegaCDAppPictures *pictures = segacd_app_title.pictures;
++    uint64_t ready = SDL_GetPerformanceCounter();
++    int moving = !plain;
++    if (moving && !pictures->draw(p->renderer, 0.0, width, height)) return 0;
++    if (p->smooth_return && ready > p->smooth_return) {
++        double late = (double)(ready - p->smooth_return) * 1000.0 / (double)p->frequency;
++        ++p->steps;
++        if (late > 4.0) ++p->steps_long;
++        if (late > p->step_max) p->step_max = late;
++    }
++    uint64_t start = frame_pacer_deadline(&p->pacer, ready);
++    double guest = (double)p->frequency * 896040.0 / 53693175.0;
++    uint64_t refresh = (uint64_t)((double)p->frequency / p->display_rate), at;
++    double phase;
++    int shown = 0;
++    presentation_clock_begin(&p->clock, p->frequency, p->display_rate, start);
++    for (;;) {
++        int more = presentation_clock_next(&p->clock, start, guest, &at, &phase);
++        if (!more && shown) break;
++        if (!more) { at = 0; phase = 1.0; }          /* all overdue: one now */
++        uint64_t now = SDL_GetPerformanceCounter();
++        if (more && now > at && now - at > refresh) { ++p->smooth_dropped; continue; }
++        if (moving) {
++            if (!pictures->draw(p->renderer, phase, width, height)) return shown;
++        } else {
++            SDL_RenderSetLogicalSize(p->renderer, width, height);
++            if (SDL_RenderClear(p->renderer) != 0 || SDL_RenderCopy(p->renderer, plain, NULL, NULL) != 0) return shown;
++        }
++        if (more) {
++            genesis_host_wait_until(at, p->frequency);
++            now = SDL_GetPerformanceCounter();
++            if (now > at) {
++                double late = (double)(now - at) * 1000.0 / (double)p->frequency;
++                if (late > 1.0) ++p->smooth_late;
++                if (late > p->smooth_late_max) p->smooth_late_max = late;
++            }
++        }
++        SDL_RenderPresent(p->renderer);
++        ++shown;
++        if (moving) ++p->smooth_pictures;
++        if (!more) break;
++    }
++    if (moving) ++p->smooth_frames; else ++p->repeat_frames;
++    p->smooth_return = SDL_GetPerformanceCounter();
++    return 1;
++}
++
+ int segacd_presentation_present(SegaCDPresentation *presentation,
+                                 const uint32_t *pixels, int width, int height,
+                                 int source_pitch_bytes) {
+@@ -622,7 +741,12 @@ int segacd_presentation_present(SegaCDPresentation *presentation,
      if (count > SIZE_MAX / sizeof(uint32_t))return 0;
      const void *upload_pixels=pixels;
      int upload_pitch=source_pitch_bytes;
@@ -209,12 +414,40 @@
 +    if(title_menu()&&title_menu()->notice)
 +        segacd_presentation_ui_set_notice(presentation->ui,title_menu()->notice());
 +    int ui_open=segacd_presentation_ui_visible(presentation->ui);
++    int smooth=presentation->running&&segacd_presentation_smooth(presentation);
++    if(!smooth)presentation->smooth_return=0;
++    if(smooth&&!ui_open&&present_smooth(presentation,NULL,width,height))return 1;
  #if GENESIS_FINAL_PIXEL_PIPELINE
      int stage=ui_open || (source_pitch_bytes&3);
      if(stage && !ensure_frame_capacity(presentation,count))return 0;
+@@ -665,6 +789,7 @@ int segacd_presentation_present(SegaCDPresentation *presentation,
+     if (frame_texture==presentation->texture&&SDL_UpdateTexture(presentation->texture, NULL, upload_pixels,
+                           upload_pitch) != 0)
+         return 0;
++    if (smooth) return present_smooth(presentation, frame_texture, width, height);
+     SDL_RenderSetLogicalSize(presentation->renderer, width, height);
+     if (SDL_RenderClear(presentation->renderer) != 0) return 0;
+     if (SDL_RenderCopy(presentation->renderer, frame_texture, NULL,
+diff --git a/runner/cd/presentation.h b/runner/cd/presentation.h
+index ded0a75..5161ac2 100644
+--- a/runner/cd/presentation.h
++++ b/runner/cd/presentation.h
+@@ -22,6 +22,10 @@ void segacd_presentation_destroy(SegaCDPresentation *presentation);
+ /* Paused/menu/debug-stopped frames do not advance a delivery schedule. */
+ void segacd_presentation_set_running(SegaCDPresentation *presentation, int running);
+ 
++/* Nonzero: pictures between the game frames are wanted and the display is
++ * fast enough for them; the caller then runs the game on a second thread. */
++int segacd_presentation_smooth(const SegaCDPresentation *presentation);
++
+ /* Call for every SDL event. Returns nonzero when the event belongs to the menu
+    or must be withheld from the game while held inputs drain after menu close. */
+ int segacd_presentation_handle_event(SegaCDPresentation *presentation,
+diff --git a/runner/cd/presentation_ui.c b/runner/cd/presentation_ui.c
+index cba96bb..ad39de2 100644
 --- a/runner/cd/presentation_ui.c
 +++ b/runner/cd/presentation_ui.c
-@@ -118,9 +118,12 @@
+@@ -118,9 +118,12 @@ static int set_value(void *context, const RecompRuntimeUiItem *item, int value)
  
  static int run_action(void *context, const RecompRuntimeUiItem *item) {
      SegaCDPresentationUI *ui = (SegaCDPresentationUI *)context;
@@ -230,7 +463,7 @@
      if (equal_key(item, RECOMP_RUNTIME_UI_KEY_RESUME)) {
          recomp_runtime_ui_close(ui->runtime);
          return 1;
-@@ -136,6 +139,24 @@
+@@ -136,6 +139,24 @@ static int is_enabled(void *context, const RecompRuntimeUiItem *item) {
             ui->callbacks.is_extra_enabled(ui->callbacks.context, item);
  }
  
@@ -255,7 +488,7 @@
  static void save_settings(void *context) {
      SegaCDPresentationUI *ui = (SegaCDPresentationUI *)context;
      if (ui->callbacks.save_settings)
-@@ -194,6 +215,7 @@
+@@ -194,6 +215,7 @@ SegaCDPresentationUI *segacd_presentation_ui_create(
      standard.menu.callbacks.set_value = set_value;
      standard.menu.callbacks.run_action = run_action;
      standard.menu.callbacks.is_enabled = is_enabled;
@@ -263,7 +496,7 @@
      standard.menu.callbacks.save = save_settings;
      standard.menu.callbacks.visibility_changed = visibility_changed;
      standard.features = RECOMP_RUNTIME_UI_STANDARD_FULLSCREEN |
-@@ -235,6 +257,15 @@
+@@ -235,6 +257,15 @@ int segacd_presentation_ui_wants_text_input(const SegaCDPresentationUI *ui) {
      return ui && recomp_runtime_ui_wants_text_input(ui->runtime);
  }
  
@@ -279,9 +512,11 @@
  void segacd_presentation_ui_open(SegaCDPresentationUI *ui) {
      if (ui) recomp_runtime_ui_open(ui->runtime);
  }
+diff --git a/runner/cd/presentation_ui.h b/runner/cd/presentation_ui.h
+index ed627b9..ed687b2 100644
 --- a/runner/cd/presentation_ui.h
 +++ b/runner/cd/presentation_ui.h
-@@ -38,7 +38,10 @@
+@@ -38,7 +38,10 @@ typedef struct SegaCDPresentationUICallbacks {
      int (*set_extra_value)(void *context, const RecompRuntimeUiItem *item,
                             int value);
      int (*is_extra_enabled)(void *context, const RecompRuntimeUiItem *item);
@@ -292,7 +527,7 @@
  
      /* Return genuinely supported fixed/adaptive view modes. Native is implicit. */
      unsigned (*supported_view_modes)(void *context);
-@@ -68,6 +71,11 @@
+@@ -68,6 +71,11 @@ int segacd_presentation_ui_wants_text_input(const SegaCDPresentationUI *ui);
  void segacd_presentation_ui_open(SegaCDPresentationUI *ui);
  void segacd_presentation_ui_close(SegaCDPresentationUI *ui);
  

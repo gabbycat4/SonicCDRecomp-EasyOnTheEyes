@@ -18,4 +18,4 @@ new=$(awk '/^\[/{s=$0}
 GENESIS_PRESENT_TIMING=1 SONIC_CD_LOADING_TRACE=userdata/$2-loading.jsonl \
   "$exe" --bios "$bios" --disc "$disc" --backup userdata/sonic-cd.brm --settings "$ini" > "userdata/$2.log" 2>&1
 echo "Game ended with code $?"
-grep -aE '^Input recording|^Sega CD frames=' "userdata/$2.log"
+grep -aE '^Input recording|^Sega CD frames=|^\[SMOOTH\]|^\[LAYERS\]' "userdata/$2.log"
