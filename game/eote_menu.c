@@ -1,0 +1,154 @@
+#include "eote_menu.h"
+#include "eote_slots.h"
+#include "eote_music_loop.h"
+#include "backup.h"
+#include <SDL2/SDL.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+/* A request waits here until the game is between two frames. */
+static int request, request_slot;
+enum { NONE, SAVE, LOAD };
+static int slot=1;                     /* 1..9, then undo */
+static char ini[4096];
+static char names[EOTE_SLOTS][32];     /* what the slot row shows */
+static const char *const slot_names[EOTE_SLOTS]={names[0],names[1],names[2],names[3],names[4],
+    names[5],names[6],names[7],names[8],names[9]};
+static const char *const loop_names[]={"Original","Smooth"};
+static char note[160];
+static Uint32 note_until;
+
+static const RecompRuntimeUiItem items[]={
+    {"eote.state_slot","Save states","State slot","undo: the game before the last load",
+     RECOMP_RUNTIME_UI_CHOICE,1,EOTE_SLOTS,1,slot_names,EOTE_SLOTS,NULL},
+    {"eote.save_state","Save states","Save state","F5 saves at once. In-game saves stay",
+     RECOMP_RUNTIME_UI_ACTION,0,0,0,NULL,0,NULL},
+    {"eote.load_state","Save states","Load state","Back to the state chosen above",
+     RECOMP_RUNTIME_UI_ACTION,0,0,0,NULL,0,NULL},
+    {"eote.music_loop","Comfort","Music loop","Smooth: no fade or gap in zone songs",
+     RECOMP_RUNTIME_UI_CHOICE,0,1,1,loop_names,2,NULL},
+};
+static int is(const char *key,const char *name){return key&&!strcmp(key,name);}
+
+static void refresh_names(void)
+{
+    for(int n=1;n<=EOTE_SLOTS;++n) {
+        char date[24]="empty";int64_t when=0;
+        if(eote_slots_when(n,&when)) {
+            time_t t=(time_t)when;struct tm local;
+            if(!localtime_r(&t,&local)||!strftime(date,sizeof date,"%b %d %H:%M",&local))snprintf(date,sizeof date,"saved");
+        }
+        if(n==EOTE_SLOT_UNDO)snprintf(names[n-1],sizeof names[0],"undo  %s",date);
+        else snprintf(names[n-1],sizeof names[0],"%d  %s",n,date);
+    }
+}
+static void show(const char *text)
+{
+    snprintf(note,sizeof note,"%s",text);note_until=SDL_GetTicks()+2000u;
+    printf("[SLOTS] %s\n",text);
+}
+static const char *notice(void)
+{
+    if(note[0]&&(Sint32)(SDL_GetTicks()-note_until)>=0)note[0]=0;
+    return note[0]?note:NULL;
+}
+
+/* ---- the file: one "Key = Value" a line ---------------------------------- */
+static void load_choices(void)
+{
+    FILE *f=ini[0]?fopen(ini,"r"):NULL;if(!f)return;
+    char line[256],key[64],value[64];
+    while(fgets(line,sizeof line,f)) {
+        if(sscanf(line," %63[A-Za-z] = %63s",key,value)!=2)continue;
+        if(!strcmp(key,"StateSlot")) {
+            int n=!strcmp(value,"undo")?EOTE_SLOT_UNDO:atoi(value);
+            if(n>=1&&n<=EOTE_SLOTS)slot=n;
+        } else if(!strcmp(key,"MusicLoop")&&!getenv("EOTE_MUSIC_LOOP"))
+            eote_music_loop_enable(strcmp(value,"Original")!=0);
+    }
+    fclose(f);
+}
+static void save_choices(void)
+{
+    char text[256],number[16];
+    if(!ini[0])return;
+    if(slot==EOTE_SLOT_UNDO)snprintf(number,sizeof number,"undo");else snprintf(number,sizeof number,"%d",slot);
+    int n=snprintf(text,sizeof text,"# Easy on the Eyes: choices of the F1 menu\nStateSlot = %s\nMusicLoop = %s\n",
+        number,loop_names[eote_music_loop_enabled()?1:0]);
+    if(n>0&&!segacd_atomic_file_store(ini,text,(size_t)n))show("Could not save the settings");
+}
+
+/* ---- the rows ------------------------------------------------------------ */
+static int get(const char *key,int *value)
+{
+    if(is(key,"eote.state_slot"))*value=slot;
+    else if(is(key,"eote.music_loop"))*value=eote_music_loop_enabled()?1:0;
+    else return 0;
+    return 1;
+}
+static int set(const char *key,int value)
+{
+    if(is(key,"eote.state_slot")&&value>=1&&value<=EOTE_SLOTS)slot=value;
+    else if(is(key,"eote.music_loop")&&(value==0||value==1))eote_music_loop_enable(value);
+    else return 0;
+    save_choices();return 1;
+}
+static int enabled(const char *key)
+{
+    if(is(key,"eote.save_state"))return slot!=EOTE_SLOT_UNDO;      /* made by itself */
+    if(is(key,"eote.load_state"))return !strstr(names[slot-1],"empty");
+    return 1;
+}
+static int action(const char *key)
+{
+    if(!is(key,"eote.save_state")&&!is(key,"eote.load_state"))return 0;
+    request=is(key,"eote.save_state")?SAVE:LOAD;request_slot=slot;
+    return 2;                          /* the menu closes, the game does it */
+}
+static int look(const char *key)
+{
+    if(is(key,"eote.state_slot"))
+        return strstr(names[slot-1],"empty")?RECOMP_RUNTIME_UI_LOOK_IDLE:
+            slot==1?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
+    if(is(key,"eote.music_loop"))
+        return eote_music_loop_enabled()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
+    return RECOMP_RUNTIME_UI_LOOK_THEME;
+}
+static void visibility(int open){if(open)refresh_names();}
+static int hotkey(int scancode)
+{
+    if(scancode!=SDL_SCANCODE_F5)return 0;
+    request=SAVE;request_slot=slot==EOTE_SLOT_UNDO?1:slot;
+    return 1;
+}
+
+static void start(SegaCDMachine *machine,const char *backup_path,const char *settings_path)
+{
+    (void)machine;
+    const char *slash=settings_path?strrchr(settings_path,'/'):NULL;
+    int n=slash?snprintf(ini,sizeof ini,"%.*s/easy-on-the-eyes.ini",(int)(slash-settings_path),settings_path):
+        snprintf(ini,sizeof ini,"easy-on-the-eyes.ini");
+    if(n<0||(size_t)n>=sizeof ini)ini[0]=0;
+    if(!eote_slots_init(backup_path))fprintf(stderr,"[SLOTS] no folder for save states\n");
+    load_choices();refresh_names();
+}
+static void stop(void)
+{
+    eote_slots_shutdown();
+    char text[160];if(eote_slots_poll(text,sizeof text))printf("[SLOTS] %s\n",text);
+}
+void eote_menu_between_frames(SegaCDMachine *machine)
+{
+    char text[160];
+    if(eote_slots_poll(text,sizeof text)){show(text);refresh_names();}
+    if(!request)return;
+    int what=request;request=NONE;
+    EoteSlotResult r=what==SAVE?eote_slots_save(machine,request_slot):eote_slots_load(machine,request_slot);
+    eote_slots_message(r,request_slot,what==SAVE,text,sizeof text);
+    if(r!=EOTE_SLOT_SAVING)show(text);  /* "saved" comes when the file is safe */
+    refresh_names();
+}
+const SegaCDAppMenu eote_menu={items,sizeof items/sizeof *items,get,set,enabled,action,look,
+    visibility,hotkey,notice,start,stop};

@@ -38,6 +38,9 @@
       "sources": [
         "game/app_hooks.c",
         "game/eote_music_loop.c",
+        "game/eote_state.c",
+        "game/eote_slots.c",
+        "game/eote_menu.c",
         "game/sonic_cd_loading.c",
         "game/sonic_cd_world.c",
         "game/sonic_cd_view.c",

@@ -1,0 +1,306 @@
+--- a/runner/cd/app.c
++++ b/runner/cd/app.c
+@@ -365,6 +365,7 @@
+     GenesisPersistWriter *backup_writer=genesis_persist_create(backup_path,persisted,
+         sizeof persisted,segacd_atomic_file_store);
+     segacd_app_record_start(title,bios,image?segacd_image_sha256(image):NULL,persisted,settings_path);
++    if(title->menu&&title->menu->start)title->menu->start(&machine,backup_path,settings_path);
+     int quit=0,paused=0,exit_code=0;
+     while(!quit&&(!frame_limit||machine.frames<frame_limit)) {
+         if(backup_writer&&!genesis_persist_poll(backup_writer)) {
+@@ -423,6 +424,7 @@
+         }
+         if(!run){SDL_Delay(5);continue;}
+     }
++    if(title->menu&&title->menu->stop)title->menu->stop();
+     if(backup_writer) {
+         if(!exit_code&&!genesis_persist_flush(backup_writer,machine.devices.backup))exit_code=4;
+         if(!genesis_persist_destroy(backup_writer)&&!exit_code)exit_code=4;
+--- a/runner/cd/app_title.h
++++ b/runner/cd/app_title.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "machine.h"
+ #include "disc_image.h"
++#include "recomp_runtime_ui.h"
+ 
+ /* A title supplies identities, content hooks and its optional renderer only. */
+ typedef struct SegaCDAppServiceStats {
+@@ -8,6 +9,22 @@
+     uint64_t requested,completed,declined;
+     int installed;
+ } SegaCDAppServiceStats;
++/* Optional rows a title adds to the in-game menu, its hot keys and notices.
++ * Everything is called on the main thread, between two frames. */
++typedef struct SegaCDAppMenu {
++    const RecompRuntimeUiItem *items;
++    size_t item_count;
++    int (*get)(const char *key,int *value);
++    int (*set)(const char *key,int value);
++    int (*enabled)(const char *key);
++    int (*action)(const char *key);      /* 1 done; 2 done, close the menu */
++    int (*look)(const char *key);        /* RECOMP_RUNTIME_UI_LOOK_* */
++    void (*visibility)(int open);
++    int (*hotkey)(int sdl_scancode);     /* nonzero: used */
++    const char *(*notice)(void);         /* a line over the picture, or NULL */
++    void (*start)(SegaCDMachine *,const char *backup_path,const char *settings_path);
++    void (*stop)(void);
++} SegaCDAppMenu;
+ typedef struct SegaCDAppTitle {
+     const char *name, *version, *backup_name, *settings_name, *cover;
+     unsigned max_view_width;
+@@ -23,6 +40,7 @@
+     void (*view_stats)(void *,uint64_t *,uint64_t *,uint64_t *);
+     int (*view_destroy)(void *);
+     int (*service_stats)(SegaCDAppServiceStats *);
++    const SegaCDAppMenu *menu;           /* NULL: the standard menu only */
+ } SegaCDAppTitle;
+ extern const SegaCDAppTitle segacd_app_title;
+ /* Settings presentation uses the same data as the launcher/runtime. */
+--- a/runner/cd/audio_native.c
++++ b/runner/cd/audio_native.c
+@@ -538,3 +538,69 @@
+     memset(out,0,sizeof *out);
+     if(audio)*out=audio->stats;
+ }
++
++/* Same-build snapshot (save states). Host bindings stay live: event
++ * storage, slot pointers (saved as slot numbers), host-audio ownership and the
++ * span trace. The mixer has no pointers; its extra-source binding refers to
++ * this same object, which a load overwrites in place. */
++typedef struct {
++    uint32_t magic,pending_slot,current_slot,reserved;
++    uint64_t event_count;
++} NativeAudioTrailer;
++enum { NATIVE_AUDIO_STATE_MAGIC=0x53414e56u };
++static SegaCDNativeAudio native_audio_scratch;
++size_t segacd_native_audio_save(const SegaCDNativeAudio *audio,void *dst,size_t cap)
++{
++    if(!audio)return 0;
++    size_t events=audio->event_count*sizeof(*audio->event);
++    size_t need=sizeof(SegaCDNativeAudio)+sizeof(NativeAudioTrailer)+events;
++    if(!dst)return need;
++    if(cap<need)return 0;
++    SegaCDNativeAudio *s=&native_audio_scratch;
++    memcpy(s,audio,sizeof *s);
++    s->event=NULL;s->pending_fm=s->pending_psg=s->current_fm=s->current_psg=NULL;
++    s->owns_host_audio=0;s->registered=0;s->trace_spans=0;
++    memset(s->owned_spans,0,sizeof s->owned_spans);memset(s->owned_frames,0,sizeof s->owned_frames);
++    memset(s->constant_spans,0,sizeof s->constant_spans);memset(s->constant_frames,0,sizeof s->constant_frames);
++    NativeAudioTrailer t;memset(&t,0,sizeof t);
++    t.magic=NATIVE_AUDIO_STATE_MAGIC;
++    t.pending_slot=audio->pending_fm==audio->fm_slot[1];
++    t.current_slot=audio->current_fm==audio->fm_slot[1];
++    t.event_count=audio->event_count;
++    uint8_t *p=(uint8_t *)dst;
++    memcpy(p,s,sizeof *s);p+=sizeof *s;
++    memcpy(p,&t,sizeof t);p+=sizeof t;
++    /* field by field: the unused bytes of an event are left to chance */
++    if(events)memset(p,0,events);
++    for(size_t i=0;i<audio->event_count;++i) {
++        SegaCDNativeEvent *e=(SegaCDNativeEvent *)(void *)(p+i*sizeof *e);
++        const SegaCDNativeEvent *from=&audio->event[i];
++        memcpy(&e->subclock,&from->subclock,sizeof e->subclock);
++        memcpy(&e->master_clock,&from->master_clock,sizeof e->master_clock);
++        memcpy(&e->sequence,&from->sequence,sizeof e->sequence);
++        e->port=from->port;e->value=from->value;
++    }
++    return need;
++}
++int segacd_native_audio_load(SegaCDNativeAudio *audio,const void *src,size_t bytes)
++{
++    if(!audio||!src||bytes<sizeof(SegaCDNativeAudio)+sizeof(NativeAudioTrailer))return 0;
++    const uint8_t *p=(const uint8_t *)src;
++    NativeAudioTrailer t;memcpy(&t,p+sizeof(SegaCDNativeAudio),sizeof t);
++    if(t.magic!=NATIVE_AUDIO_STATE_MAGIC||t.pending_slot>1||t.current_slot>1||
++       t.pending_slot==t.current_slot||t.event_count>NATIVE_EVENT_CAPACITY||
++       bytes!=sizeof(SegaCDNativeAudio)+sizeof t+(size_t)t.event_count*sizeof(*audio->event))return 0;
++    SegaCDNativeAudio *s=&native_audio_scratch;
++    memcpy(s,p,sizeof *s);
++    if(s->event_count!=t.event_count)return 0;
++    s->event=audio->event;
++    s->owns_host_audio=audio->owns_host_audio;s->registered=audio->registered;s->trace_spans=audio->trace_spans;
++    memcpy(s->owned_spans,audio->owned_spans,sizeof s->owned_spans);memcpy(s->owned_frames,audio->owned_frames,sizeof s->owned_frames);
++    memcpy(s->constant_spans,audio->constant_spans,sizeof s->constant_spans);
++    memcpy(s->constant_frames,audio->constant_frames,sizeof s->constant_frames);
++    memcpy(audio,s,sizeof *audio);
++    audio->pending_fm=audio->fm_slot[t.pending_slot];audio->pending_psg=audio->psg_slot[t.pending_slot];
++    audio->current_fm=audio->fm_slot[t.current_slot];audio->current_psg=audio->psg_slot[t.current_slot];
++    if(t.event_count)memcpy(audio->event,p+sizeof *s+sizeof t,(size_t)t.event_count*sizeof(*audio->event));
++    return 1;
++}
+--- a/runner/cd/audio_native.h
++++ b/runner/cd/audio_native.h
+@@ -86,5 +86,13 @@
+ SegaCDNativeAudioResult segacd_native_audio_flush_pending(SegaCDNativeAudio *,
+                                                          int realtime);
+ void segacd_native_audio_get_stats(const SegaCDNativeAudio *,SegaCDNativeAudioStats *);
++/* Same-build snapshot of this pipeline between completed frames (after
++ * finish_frame): deferred events, rendered clock frontier, the held lookahead
++ * frame, mixer queues/window and statistics. Raw layout, private to this exact
++ * build; the FM/PSG cores are saved separately (ym2612/psg_save_state).
++ * save: dst NULL -> bytes needed; else bytes written (0 = cap too small).
++ * load: validates first and changes nothing on failure (returns 0). */
++size_t segacd_native_audio_save(const SegaCDNativeAudio *,void *dst,size_t cap);
++int segacd_native_audio_load(SegaCDNativeAudio *,const void *src,size_t bytes);
+ 
+ #endif
+--- a/runner/cd/presentation.c
++++ b/runner/cd/presentation.c
+@@ -355,6 +355,26 @@
+            presentation->controller_left_y > 16000;
+ }
+ 
++static const SegaCDAppMenu *title_menu(void) { return segacd_app_title.menu; }
++static int menu_get(void *context, const RecompRuntimeUiItem *item, int *value) {
++    (void)context;return title_menu()->get && title_menu()->get(item->key, value);
++}
++static int menu_set(void *context, const RecompRuntimeUiItem *item, int value) {
++    (void)context;return title_menu()->set && title_menu()->set(item->key, value);
++}
++static int menu_enabled(void *context, const RecompRuntimeUiItem *item) {
++    (void)context;return !title_menu()->enabled || title_menu()->enabled(item->key);
++}
++static int menu_action(void *context, const RecompRuntimeUiItem *item) {
++    (void)context;return title_menu()->action ? title_menu()->action(item->key) : 0;
++}
++static int menu_look(void *context, const RecompRuntimeUiItem *item) {
++    (void)context;return title_menu()->look ? title_menu()->look(item->key) : 0;
++}
++static void menu_visibility(void *context, int open) {
++    (void)context;if (title_menu()->visibility) title_menu()->visibility(open);
++}
++
+ SegaCDPresentation *segacd_presentation_create(SDL_Window *window,
+                                                SDL_Renderer *renderer,
+                                                const char *settings_path,
+@@ -423,6 +443,16 @@
+     ui_config.callbacks.save_settings = persist_settings;
+     ui_config.callbacks.supported_view_modes = supported_view_modes;
+     ui_config.window_scale_max = 8;
++    if (title_menu()) {
++        ui_config.extra_items = title_menu()->items;
++        ui_config.extra_item_count = title_menu()->item_count;
++        ui_config.callbacks.get_extra_value = menu_get;
++        ui_config.callbacks.set_extra_value = menu_set;
++        ui_config.callbacks.is_extra_enabled = menu_enabled;
++        ui_config.callbacks.run_extra_action = menu_action;
++        ui_config.callbacks.extra_look = menu_look;
++        ui_config.callbacks.visibility_changed = menu_visibility;
++    }
+     presentation->ui = segacd_presentation_ui_create(&ui_config);
+     if (!presentation->ui) {
+         free(presentation->timing);
+@@ -480,6 +510,9 @@
+         int pressed = event->type == SDL_KEYDOWN;
+         int slot = game_key_slot(key);
+         if (slot >= 0) presentation->game_keys[slot] = pressed;
++        if (pressed && !event->key.repeat && title_menu() && title_menu()->hotkey &&
++            title_menu()->hotkey((int)key))
++            return 1;
+         if (map_key(key, &input)) {
+             consumed = segacd_presentation_ui_handle_input(
+                 presentation->ui, input, pressed, event->key.repeat != 0);
+@@ -622,7 +655,9 @@
+     if (count > SIZE_MAX / sizeof(uint32_t))return 0;
+     const void *upload_pixels=pixels;
+     int upload_pitch=source_pitch_bytes;
+-    int ui_open=segacd_presentation_ui_is_open(presentation->ui);
++    if(title_menu()&&title_menu()->notice)
++        segacd_presentation_ui_set_notice(presentation->ui,title_menu()->notice());
++    int ui_open=segacd_presentation_ui_visible(presentation->ui);
+ #if GENESIS_FINAL_PIXEL_PIPELINE
+     int stage=ui_open || (source_pitch_bytes&3);
+     if(stage && !ensure_frame_capacity(presentation,count))return 0;
+--- a/runner/cd/presentation_ui.c
++++ b/runner/cd/presentation_ui.c
+@@ -118,9 +118,12 @@
+ 
+ static int run_action(void *context, const RecompRuntimeUiItem *item) {
+     SegaCDPresentationUI *ui = (SegaCDPresentationUI *)context;
+-    if (is_extra(ui, item))
+-        return ui->callbacks.run_extra_action &&
+-               ui->callbacks.run_extra_action(ui->callbacks.context, item);
++    if (is_extra(ui, item)) {
++        int done = ui->callbacks.run_extra_action ?
++            ui->callbacks.run_extra_action(ui->callbacks.context, item) : 0;
++        if (done == 2) recomp_runtime_ui_close(ui->runtime);
++        return done != 0;
++    }
+     if (equal_key(item, RECOMP_RUNTIME_UI_KEY_RESUME)) {
+         recomp_runtime_ui_close(ui->runtime);
+         return 1;
+@@ -136,6 +139,24 @@
+            ui->callbacks.is_extra_enabled(ui->callbacks.context, item);
+ }
+ 
++static int value_look(void *context, const RecompRuntimeUiItem *item) {
++    SegaCDPresentationUI *ui = (SegaCDPresentationUI *)context;
++    int value = 0, usual;
++    if (!ui->callbacks.extra_look || !item) return RECOMP_RUNTIME_UI_LOOK_THEME;
++    if (is_extra(ui, item) && !equal_key(item, hd_item.key))
++        return ui->callbacks.extra_look(ui->callbacks.context, item);
++    if (item->type == RECOMP_RUNTIME_UI_ACTION || !get_value(ui, item, &value))
++        return RECOMP_RUNTIME_UI_LOOK_THEME;
++    if (equal_key(item, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE)) usual = 2;
++    else if (equal_key(item, RECOMP_RUNTIME_UI_KEY_AUDIO)) usual = 1;
++    else if (equal_key(item, RECOMP_RUNTIME_UI_KEY_VOLUME)) usual = 100;
++    else if (equal_key(item, RECOMP_RUNTIME_UI_KEY_VIEW_MODE))
++        usual = segacd_app_title.view_create ? RECOMP_RUNTIME_UI_VIEW_ADAPTIVE
++                                            : RECOMP_RUNTIME_UI_VIEW_NATIVE;
++    else usual = 0; /* fullscreen, linear filter, internal resolution */
++    return value == usual ? RECOMP_RUNTIME_UI_LOOK_USUAL : RECOMP_RUNTIME_UI_LOOK_CHANGED;
++}
++
+ static void save_settings(void *context) {
+     SegaCDPresentationUI *ui = (SegaCDPresentationUI *)context;
+     if (ui->callbacks.save_settings)
+@@ -194,6 +215,7 @@
+     standard.menu.callbacks.set_value = set_value;
+     standard.menu.callbacks.run_action = run_action;
+     standard.menu.callbacks.is_enabled = is_enabled;
++    standard.menu.callbacks.value_look = value_look;
+     standard.menu.callbacks.save = save_settings;
+     standard.menu.callbacks.visibility_changed = visibility_changed;
+     standard.features = RECOMP_RUNTIME_UI_STANDARD_FULLSCREEN |
+@@ -235,6 +257,15 @@
+     return ui && recomp_runtime_ui_wants_text_input(ui->runtime);
+ }
+ 
++void segacd_presentation_ui_set_notice(SegaCDPresentationUI *ui, const char *text) {
++    if (ui) recomp_runtime_ui_set_toast(ui->runtime, text && *text ? text : NULL, NULL);
++}
++
++int segacd_presentation_ui_visible(const SegaCDPresentationUI *ui) {
++    return ui && (recomp_runtime_ui_is_open(ui->runtime) ||
++                  recomp_runtime_ui_toast_visible(ui->runtime));
++}
++
+ void segacd_presentation_ui_open(SegaCDPresentationUI *ui) {
+     if (ui) recomp_runtime_ui_open(ui->runtime);
+ }
+--- a/runner/cd/presentation_ui.h
++++ b/runner/cd/presentation_ui.h
+@@ -38,7 +38,10 @@
+     int (*set_extra_value)(void *context, const RecompRuntimeUiItem *item,
+                            int value);
+     int (*is_extra_enabled)(void *context, const RecompRuntimeUiItem *item);
++    /* 1 done; 2 done, close the menu. */
+     int (*run_extra_action)(void *context, const RecompRuntimeUiItem *item);
++    /* Optional: RECOMP_RUNTIME_UI_LOOK_* of an extra row's value. */
++    int (*extra_look)(void *context, const RecompRuntimeUiItem *item);
+ 
+     /* Return genuinely supported fixed/adaptive view modes. Native is implicit. */
+     unsigned (*supported_view_modes)(void *context);
+@@ -68,6 +71,11 @@
+ void segacd_presentation_ui_open(SegaCDPresentationUI *ui);
+ void segacd_presentation_ui_close(SegaCDPresentationUI *ui);
+ 
++/* A short line over the picture, menu open or not. NULL or "" removes it. */
++void segacd_presentation_ui_set_notice(SegaCDPresentationUI *ui, const char *text);
++/* Nonzero while render would draw anything: the menu or a notice. */
++int segacd_presentation_ui_visible(const SegaCDPresentationUI *ui);
++
+ /* Returns nonzero when the menu consumed this mapped input. While open, all
+    mapped inputs are consumed, so the host must not forward game controls. */
+ int segacd_presentation_ui_handle_input(SegaCDPresentationUI *ui,

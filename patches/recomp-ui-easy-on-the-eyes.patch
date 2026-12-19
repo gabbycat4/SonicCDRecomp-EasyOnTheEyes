@@ -1,0 +1,44 @@
+--- a/src/common/recomp_runtime_ui.c
++++ b/src/common/recomp_runtime_ui.c
+@@ -994,9 +994,18 @@
+             }
+             draw_text(pixels,width,height,pitch,panel_x+pad,y,scale,color,
+                       item->label,panel_x+panel_w-pad-value_w-8*scale);
++            uint32_t value_color = index == selection && enabled ? accent : color;
++            if (ui->config.callbacks.value_look)
++                switch (enabled ? ui->config.callbacks.value_look(
++                            ui->config.callbacks.context, item)
++                                : RECOMP_RUNTIME_UI_LOOK_IDLE) {
++                case RECOMP_RUNTIME_UI_LOOK_USUAL: value_color = 0x90E090; break;
++                case RECOMP_RUNTIME_UI_LOOK_CHANGED: value_color = 0xFFD24D; break;
++                case RECOMP_RUNTIME_UI_LOOK_IDLE: value_color = 0x606878; break;
++                default: break;
++                }
+             draw_text(pixels,width,height,pitch,panel_x+panel_w-pad-value_w,y,
+-                      scale,index == selection && enabled ? accent : color,
+-                      value,panel_x+panel_w-pad);
++                      scale,value_color,value,panel_x+panel_w-pad);
+         }
+     }
+ 
+--- a/src/recomp_runtime_ui.h
++++ b/src/recomp_runtime_ui.h
+@@ -129,7 +129,18 @@
+                     size_t buf_size);
+     int (*set_text)(void *context, const RecompRuntimeUiItem *item,
+                     const char *value);
++    /*
++     * Optional: how a row's value looks in render_argb8888. Return one of
++     * RECOMP_RUNTIME_UI_LOOK_*; NULL or 0 keeps the theme's own colors.
++     */
++    int (*value_look)(void *context, const RecompRuntimeUiItem *item);
+ } RecompRuntimeUiCallbacks;
++enum {
++    RECOMP_RUNTIME_UI_LOOK_THEME = 0,
++    RECOMP_RUNTIME_UI_LOOK_USUAL = 1,   /* the usual value: green */
++    RECOMP_RUNTIME_UI_LOOK_CHANGED = 2, /* another value: yellow */
++    RECOMP_RUNTIME_UI_LOOK_IDLE = 3,    /* nothing to use: grey */
++};
+ 
+ typedef struct RecompRuntimeUiConfig {
+     const char *title;

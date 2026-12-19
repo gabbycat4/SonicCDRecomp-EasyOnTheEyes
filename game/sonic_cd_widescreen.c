@@ -38,6 +38,7 @@ struct SegaCDWidescreen {
     uint32_t *pixels;
     uint8_t *sprite_line;
     int frame_ready, pending, installed, refresh_waiting, time_warp, native_world;
+    unsigned restored_margin; int restored; /* a loaded state: its spawn margin */
     SegaCDWidescreenState state;
 };
 
@@ -209,6 +210,7 @@ int segacd_widescreen_prepare(SegaCDWidescreen *w, unsigned width)
 {
     if (!w || width<320 || width>SEGACD_SONIC_CD_MAX_VIEW_WIDTH) return 0;
     width=320+((width-320)/2)*2;
+    int restored=w->restored;w->restored=0;
     if (width!=w->width) {
         uint32_t *pixels=(uint32_t *)malloc((size_t)width*GVDP_MAX_HEIGHT*sizeof *pixels);
         uint8_t *scratch=(uint8_t *)malloc(width);
@@ -238,6 +240,8 @@ int segacd_widescreen_prepare(SegaCDWidescreen *w, unsigned width)
     unsigned old_margin=w->installed ? w->view.chunk_margin : 0;
     if(w->installed&&memcmp(w->configured_code,w->machine->devices.word,
                             sizeof w->configured_code)!=0)old_margin=0;
+    /* A loaded level already has the objects of the margin it was saved with. */
+    if(restored)old_margin=w->restored_margin;
     if (!detach(w)) return 0;
     w->refresh_waiting=0;
     w->state=SEGACD_WIDESCREEN_ORIGINAL_SCENE;
@@ -282,6 +286,25 @@ int segacd_widescreen_prepare(SegaCDWidescreen *w, unsigned width)
     for(unsigned i=0;i<SCENE_BUFFERS;++i)w->scenes[i].published=0;
     w->pending=0;w->active_scene=-1;w->frame_ready=0;
     w->minimum_scene_serial=w->serial+1;
+    return 1;
+}
+
+int segacd_widescreen_refreshing(const SegaCDWidescreen *w)
+{return w && w->width>320 && (w->refresh_waiting || segacd_view_spawn_refresh_pending(&w->view));}
+unsigned segacd_widescreen_spawn_margin(const SegaCDWidescreen *w)
+{
+    if (w && w->restored) return w->restored_margin; /* loaded, not yet prepared */
+    return w && w->installed && !memcmp(w->configured_code,w->machine->devices.word,
+                                        sizeof w->configured_code) ? w->view.chunk_margin : 0;
+}
+int segacd_widescreen_restored(SegaCDWidescreen *w, unsigned spawn_margin)
+{
+    if (!w) return 1;
+    if (!detach(w)) return 0;
+    for (unsigned i=0;i<SCENE_BUFFERS;++i) w->scenes[i].published=0;
+    w->pending=0;w->active_scene=-1;w->frame_ready=0;w->refresh_waiting=0;
+    w->minimum_scene_serial=w->serial+1;
+    w->restored_margin=spawn_margin;w->restored=1;
     return 1;
 }
 
