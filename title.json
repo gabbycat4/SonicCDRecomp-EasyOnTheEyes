@@ -37,6 +37,7 @@
       "cover_name": "boxart.jpg",
       "sources": [
         "game/app_hooks.c",
+        "game/eote_music_loop.c",
         "game/sonic_cd_loading.c",
         "game/sonic_cd_world.c",
         "game/sonic_cd_view.c",
