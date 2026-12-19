@@ -2,7 +2,9 @@
 """Replay a recorded session without a window, frame by frame, and write down
 part of the game's memory after every frame (for speeds and dropped frames).
 
-  tools/eote_trace.py BUILD LABEL RECORDING [WIDTH]     (WIDTH 398 = 16:9)
+  tools/eote_trace.py BUILD LABEL RECORDING [WIDTH] [picture]     (WIDTH 398 = 16:9)
+
+"picture" also keeps the scroll table (one entry a line), sprites and colours.
 
 Uses the development build's inspection port on this computer only. Works on
 copies of the save and settings. Result: userdata/measure/LABEL/trace.bin
@@ -12,9 +14,14 @@ memory blocks listed in BLOCKS, little-endian numbers, game bytes as they are.
 import glob, json, os, re, shutil, socket, struct, subprocess, sys, time
 
 BLOCKS = [(0x1400, 0x400), (0x1800, 0x400), (0xD000, 0x80), (0xF600, 0x200)]
+PICTURE = [(0xA800, 0x380), (0xF800, 0x280), (0xFB00, 0x100)]
 
 
 def main():
+    global BLOCKS
+    if sys.argv[-1] == 'picture':
+        sys.argv.pop()
+        BLOCKS = BLOCKS + PICTURE
     if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
     build, label, rec = sys.argv[1:4]
