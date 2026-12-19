@@ -1,5 +1,6 @@
 #include "eote_menu.h"
 #include "eote_slots.h"
+#include "eote_layers.h"
 #include "eote_music_loop.h"
 #include "eote_ramp.h"
 #include "backup.h"
@@ -144,6 +145,7 @@ static void start(SegaCDMachine *machine,const char *backup_path,const char *set
 }
 static void stop(void)
 {
+    eote_layers_report();
     eote_slots_shutdown();
     char text[160];if(eote_slots_poll(text,sizeof text))printf("[SLOTS] %s\n",text);
 }

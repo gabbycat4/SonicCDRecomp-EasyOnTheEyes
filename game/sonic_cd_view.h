@@ -16,7 +16,10 @@
 extern "C" {
 #endif
 
-enum { SEGACD_VIEW_MAX_ENTRIES = 41 };
+/* At most this many distance checks of a level program that the classified
+ * families do not cover (four in R42A). */
+enum { SEGACD_VIEW_MAX_OTHER_CULLS = 8 };
+enum { SEGACD_VIEW_MAX_ENTRIES = 41 + 2 * SEGACD_VIEW_MAX_OTHER_CULLS };
 
 /* Keep the expanded view inside the stage's left edge. The remaining extra
  * width opens to the right until the camera can support a centered view. */

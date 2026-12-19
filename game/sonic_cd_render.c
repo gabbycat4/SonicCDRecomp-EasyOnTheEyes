@@ -171,6 +171,9 @@ static void sprites(const SegaCDRender *r, const GVDP *v, unsigned line,
     }
 }
 
+void segacd_render_sprites(const SegaCDRender *r, const GVDP *v, unsigned line, int left_margin)
+{ sprites(r, v, line, left_margin); }
+
 int segacd_render_scanline(const SegaCDRender *r, const GVDP *v,
                            unsigned line, uint32_t *argb, size_t pixels)
 {

@@ -4,7 +4,7 @@
 #include <limits.h>
 #include <string.h>
 
-_Static_assert(SEGACD_VIEW_MAX_ENTRIES >= 15 + 2 * SEGACD_CULL_MAX_SITES,
+_Static_assert(SEGACD_VIEW_MAX_ENTRIES >= 15 + 2 * (SEGACD_CULL_MAX_SITES+SEGACD_VIEW_MAX_OTHER_CULLS),
                "View entry capacity must include every qualified cull pair");
 
 /* Local source guards are assembled from the US R11A listing and then checked
@@ -512,6 +512,44 @@ static int valid_snapshot(const SegaCDViewSnapshot *s)
     return 1;
 }
 
+/* "Easy on the Eyes" fork: every other object that removes itself by the same
+ * distance check, whatever object it belongs to:
+ *
+ *     andi.w #$FF80,d0 ; move.w camera_x,d1 ; subi.w #$80,d1
+ *     andi.w #$FF80,d1 ; sub.w d1,d0 ; cmpi.w #$280,d0 ; bhi/bls ...
+ *
+ * The spawner makes objects one block earlier in a wide view. One whose own
+ * check stays at the original distance deletes itself in its first frame and
+ * never comes back: the switch on the moving platform and the air bubbles of
+ * Tidal Tempest, and objects in Metallic Madness and two boss acts. The
+ * complete instruction window is required; the window that the families above
+ * record as unqualified stays original. */
+static int other_culls(const SegaCDViewSnapshot *s,const SegaCDCullDiscovery *culls,
+                       M68kStepEntry *entries,size_t *count)
+{
+    static const uint8_t window[]={0x02,0x40,0xFF,0x80,0x32,0x38,0xF7,0x00,
+        0x04,0x41,0x00,0x80,0x02,0x41,0xFF,0x80,0x90,0x41,0x0C,0x40,0x02,0x80};
+    const uint8_t *image=s->word_ram;
+    unsigned others=0;
+    for(size_t p=4;p+sizeof window<s->word_ram_size;p+=2u) {
+        uint32_t subtract=s->word_ram_base+(uint32_t)p+8u;
+        int known=0;
+        if(image[p]!=window[0]||memcmp(image+p,window,sizeof window)||
+           (image[p+22u]!=0x62u&&image[p+22u]!=0x63u))continue; /* BHI or BLS */
+        /* MOVE.W x(An),D0 comes before it. */
+        if((read_be16(image+p-4u)&0xFFF8u)!=0x3028u)continue;
+        for(size_t i=0;i<*count;++i)known|=entries[i].pc==subtract;
+        if(known||(culls->unqualified_short_cleanup_count&&
+                   culls->unqualified_short_cleanup_pc+4u==s->word_ram_base+p))continue;
+        if(++others>SEGACD_VIEW_MAX_OTHER_CULLS||
+           !append_entry(entries,count,SEGACD_VIEW_MAX_ENTRIES,s,p+8u,
+                         OP_DESPAWN_SUB_80,8)||
+           !append_entry(entries,count,SEGACD_VIEW_MAX_ENTRIES,s,p+18u,
+                         OP_DESPAWN_CMP_280,8))return 0;
+    }
+    return 1;
+}
+
 static int discover_sites(const SegaCDViewSnapshot *s,M68kStepEntry *entries,
                           size_t *entry_count,
                           const SegaCDViewObservers *observers,
@@ -615,6 +653,7 @@ static int discover_sites(const SegaCDViewSnapshot *s,M68kStepEntry *entries,
            !append_entry(temp,&n,SEGACD_VIEW_MAX_ENTRIES,s,
                          site->compare_pc-s->word_ram_base,OP_DESPAWN_CMP_280,8))return 0;
     }
+    if(!other_culls(s,&culls,temp,&n))return 0;
 
     if(observers && observers->queue_capture &&
        !append_entry(temp,&n,SEGACD_VIEW_MAX_ENTRIES,s,draw_objects,

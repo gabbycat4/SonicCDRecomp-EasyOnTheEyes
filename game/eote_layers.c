@@ -1,0 +1,262 @@
+#include "eote_layers.h"
+#include "sonic_cd_view.h"
+#include "genesis_dac.h"
+#include "genesis_tile_row.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define M EOTE_LAYER_MARGIN
+#define STRIDE EOTE_LAYER_STRIDE
+enum { MOST_PATCHED=256, LINES=EOTE_LAYER_LINES, ROWS=EOTE_LAYER_ROWS, MAXW=EOTE_LAYER_MAX_WIDTH };
+/* why a frame has no layers */
+enum { NO_PICTURE, WIDTH, DISPLAY, MODE, SHADOW, VSCROLL, REGISTERS, LEVEL, ROWS_UNEVEN, DIFFERENT, REASONS };
+static const char *const reason_name[REASONS]={"not a stage picture","too wide","display off","other mode",
+    "shadow mode","vertical scroll changes on the way","registers change on the way",
+    "level data","background rows not in order","NOT EQUAL"};
+
+static EoteLayers layer;
+static FILE *csv;static int wanted=-1;
+static GVDP first;                        /* registers, colours, scroll of line 0 */
+static uint16_t line_cram[LINES][64];
+static int vram_line,patched_pixels;static uint64_t patched;
+static int16_t line_a[LINES],line_b[LINES];
+static int changed_palette,changed_vscroll,changed_registers,lines;
+static struct { int ok,x,y,by,wpx,hpx;unsigned width;int row_x[ROWS];
+                uint32_t picture[LINES*MAXW];uint8_t sprite[LINES*MAXW]; } before;
+static uint8_t sprite_line[LINES*MAXW];
+static uint64_t frames,good,cuts,why[REASONS],moving,compared,unequal,jump_rows;
+static double time_sum,time_max;
+
+static uint16_t be16(const uint8_t *p){return (uint16_t)((unsigned)p[0]<<8|p[1]);}
+static int tiles(unsigned code){return code==1?64:code==3?128:32;}
+static int wrapped(int d,int period){d%=period;if(d<0)d+=period;return d>=period/2?d-period:d;}
+/* the world place nearest to `target` that the chip shows as `at` */
+static int lift(int at,int target,int period)
+{
+    int d=target-at,n=d>=0?(d+period/2)/period:-((-d+period/2)/period);
+    return at+n*period;
+}
+int eote_layers_wanted(void)
+{
+    if(wanted<0) {
+        const char *path=getenv("EOTE_LAYERS_CHECK");
+        wanted=path&&*path;
+        if(wanted&&(csv=fopen(path,"w"))!=NULL)
+            fprintf(csv,"frame,ok,reason,cut,dx,dy,bdy,row_steps,jump_rows,differ,prev_compared,prev_unequal,ms,x0,y0,x1,y1,vram_line,colours_change\n");
+    }
+    return wanted;
+}
+void eote_layers_forget(void){before.ok=0;}
+void eote_layers_line(unsigned line,const GVDP *v)
+{
+    if(line>=LINES)return;
+    if(!line) {
+        memcpy(first.cram,v->cram,sizeof first.cram);memcpy(first.reg,v->reg,sizeof first.reg);
+        memcpy(first.vsram,v->vsram,4);vram_line=-1;memcpy(first.vram,v->vram,sizeof first.vram);changed_palette=changed_vscroll=changed_registers=lines=0;
+    }
+    unsigned mode=v->reg[11]&3u,row=mode==0?0:mode==2?line&~7u:line;
+    const uint8_t *entry=v->vram+((((v->reg[13]&63u)<<10)+row*4u)&0xffffu);
+    line_a[line]=(int16_t)be16(entry);line_b[line]=(int16_t)be16(entry+2);
+    memcpy(line_cram[line],v->cram,sizeof line_cram[line]);
+    if(vram_line<0&&memcmp(first.vram,v->vram,sizeof first.vram))vram_line=(int)line;
+    changed_palette|=memcmp(first.cram,v->cram,sizeof first.cram)!=0;
+    changed_vscroll|=memcmp(first.vsram,v->vsram,4)!=0;
+    static const uint8_t picture_registers[]={1,2,3,4,5,7,11,12,13,16,17,18};
+    for(unsigned i=0;i<sizeof picture_registers;++i)
+        changed_registers|=first.reg[picture_registers[i]]!=v->reg[picture_registers[i]];
+    ++lines;
+}
+
+/* One row of a plane: `count` pixels from world column x on. */
+static int plane_row(const SegaCDWorldMap *world,const GVDP *v,SegaCDWorldPlane plane,
+                     int x,int y,unsigned count,int wrap,const uint32_t *palette,uint32_t *low,uint32_t *high)
+{
+    for(unsigned at=0;at<count;) {
+        int wx=wrap?(x+(int)at)&(wrap-1):x+(int)at;
+        unsigned run=8u-((unsigned)wx&7u);if(run>count-at)run=count-at;
+        uint16_t attr=0;SegaCDWorldResult r=SEGACD_WORLD_UNAVAILABLE;
+        if(plane!=SEGACD_WORLD_FOREGROUND || (wx>=0 && wx<(int)world->plane_width[0]*256))
+            r=segacd_world_pattern_at_native(world,plane,wx,y,&attr);
+        if(r==SEGACD_WORLD_INVALID)return 0;
+        if(r!=SEGACD_WORLD_OK&&r!=SEGACD_WORLD_EMPTY)attr=0;
+        memset(low+at,0,run*sizeof *low);memset(high+at,0,run*sizeof *high);
+        if(r==SEGACD_WORLD_OK||r==SEGACD_WORLD_EMPTY) {
+            GenesisTileRow t;gtile_row_begin(&t,v->vram,attr,wx,y);
+            if(t.bits) {
+                uint32_t *out=(attr&0x8000u?high:low)+at;
+                for(unsigned i=0;i<run;++i){uint8_t p=gtile_row_pixel(&t);if(p)out[i]=palette[p];}
+            }
+        }
+        at+=run;
+    }
+    return 1;
+}
+
+static int build(const SegaCDRender *r,const GVDP *v,EoteLayers *l,int *wpx_out,int *hpx_out,int *steps,int *jumps)
+{
+    const SegaCDWorldMap *world=r->world;
+    int wpx=tiles(v->reg[16]&3u)*8,hpx=tiles((v->reg[16]>>4)&3u)*8;
+    int camera_x=be16(world->main_ram+0x1926),camera_y=be16(world->main_ram+0x192a);
+    int margin=((int)r->width-320)/2,left=(int)segacd_view_left_margin(r->width,(unsigned)camera_x);
+    static uint32_t palettes[LINES][64];
+    const uint32_t *palette[LINES];
+    for(int y=0;y<LINES;++y) { /* the water line changes the colours */
+        if(y&&!memcmp(line_cram[y],line_cram[y-1],sizeof line_cram[y])){palette[y]=palette[y-1];continue;}
+        for(int i=0;i<64;++i)palettes[y][i]=genesis_dac_cram_to_argb(line_cram[y][i],0)|0xff000000u;
+        palette[y]=palettes[y];
+    }
+    l->width=r->width;for(int y=0;y<LINES;++y)l->backdrop[y]=palette[y][v->reg[7]&63u];
+    /* the foreground has one place for the whole screen; under water its
+     * lines swing around it */
+    l->x=camera_x-left;
+    for(int y=0;y<LINES;++y)l->wave[M+y]=lift(-(line_a[y]&0x3ff)&(wpx-1),camera_x,wpx)-camera_x;
+    for(int k=1;k<=M;++k){l->wave[M-k]=l->wave[M];l->wave[M+LINES-1+k]=l->wave[M+LINES-1];}
+    l->y=lift((v->vsram[0]&0x3ff)&(hpx-1),camera_y,hpx);
+    /* the background's rows: from the lines of the screen */
+    int wrap[ROWS],known[ROWS];memset(known,0,sizeof known);
+    for(int y=0;y<LINES;++y) {
+        SegaCDWorldBackgroundBand band;
+        if(segacd_world_background_band_at(world,y,&band)!=SEGACD_WORLD_OK)return LEVEL;
+        int row=lift((y+(v->vsram[1]&0x3ff))&(hpx-1),band.camera_y+y,hpx);
+        if(!y)l->by=row;else if(row!=l->by+y)return ROWS_UNEVEN;
+        int at=-(line_b[y]&0x3ff)&(wpx-1);
+        if(!band.static_x)at=lift(at,band.camera_x,wpx);
+        l->row_x[M+y]=at-margin;wrap[M+y]=band.static_x?wpx:0;known[M+y]=1;
+    }
+    /* steps since the last frame */
+    int can=before.ok&&before.width==l->width&&before.wpx==wpx&&before.hpx==hpx;
+    l->dx=l->x-before.x;l->dy=wrapped(l->y-before.y,0x800); /* levels repeat every 2048 rows */
+    l->bdy=wrapped(l->by-before.by,hpx);
+    l->cut=!can||abs(l->dx)>M||abs(l->dy)>M||abs(l->bdy)>M;
+    *jumps=0;*steps=0;
+    if(l->cut)l->dx=l->dy=l->bdy=0;
+    memset(l->row_dx,0,sizeof l->row_dx);
+    if(!l->cut) {
+        int good_row[ROWS];
+        for(int i=0;i<ROWS;++i) {
+            /* the same row in the last frame */
+            int j=i+l->bdy;good_row[i]=0;
+            if(!known[i]||j<M||j>=M+LINES)continue;
+            int d=wrapped(l->row_x[i]-before.row_x[j],wpx);
+            if(abs(d)>M){++*jumps;continue;}
+            l->row_dx[i]=d;good_row[i]=1;
+        }
+        /* a row without a past moves with its nearest neighbour */
+        for(int i=0;i<ROWS;++i)if(!good_row[i])
+            for(int k=1;k<ROWS;++k) {
+                if(i-k>=0&&good_row[i-k]){l->row_dx[i]=l->row_dx[i-k];break;}
+                if(i+k<ROWS&&good_row[i+k]){l->row_dx[i]=l->row_dx[i+k];break;}
+            }
+        int seen[2*M+1];memset(seen,0,sizeof seen);
+        for(int i=M;i<M+LINES;++i)if(!seen[l->row_dx[i]+M]){seen[l->row_dx[i]+M]=1;++*steps;}
+    }
+    /* rows above and below the picture: the last frame's place plus the step,
+     * or the nearest row's when that frame did not show them either */
+    for(int side=0;side<2;++side)for(int k=1;k<=M;++k) {
+        int i=side?M+LINES-1+k:M-k,near=side?i-1:i+1,j=i+l->bdy;
+        SegaCDWorldBackgroundBand band={0};
+        int is_static=segacd_world_background_band_at(world,i-M,&band)==SEGACD_WORLD_OK&&band.static_x;
+        wrap[i]=is_static?wpx:0;
+        if(!l->cut&&j>=M&&j<M+LINES)l->row_x[i]=before.row_x[j]+l->row_dx[i];
+        else l->row_x[i]=l->row_x[near];
+        if(!wrap[i]&&band.camera_address)
+            l->row_x[i]=lift(l->row_x[i]+margin,band.camera_x,wpx)-margin;
+    }
+    unsigned count=r->width+2*M;
+    for(int i=0;i<ROWS;++i) {
+        const uint32_t *colours=palette[i<M?0:i>=M+LINES?LINES-1:i-M];
+        if(!plane_row(world,v,SEGACD_WORLD_FOREGROUND,l->x+l->wave[i]-M,l->y-M+i,count,0,colours,
+                      l->foreground[0]+i*STRIDE,l->foreground[1]+i*STRIDE)||
+           !plane_row(world,v,SEGACD_WORLD_BACKGROUND,l->row_x[i]-M,l->by-M+i,count,wrap[i],colours,
+                      l->background[0]+i*STRIDE,l->background[1]+i*STRIDE))return LEVEL;
+    }
+    SegaCDRender own=*r;
+    for(int y=0;y<LINES;++y) {
+        own.sprite_line=sprite_line+y*MAXW;own.sprite_line_bytes=MAXW;
+        segacd_render_sprites(&own,v,(unsigned)y,left);
+        uint32_t *low=l->sprites[0]+y*MAXW,*high=l->sprites[1]+y*MAXW;
+        for(unsigned x=0;x<r->width;++x) {
+            uint8_t s=own.sprite_line[x];uint32_t c=s&0x40u?palette[y][s&63u]:0;
+            low[x]=s&0x80u?0:c;high[x]=s&0x80u?c:0;
+        }
+    }
+    *wpx_out=wpx;*hpx_out=hpx;
+    return -1;
+}
+/* The picture at (x,y): back=0 this frame's, back=1 the last frame's places. */
+static uint32_t pixel(const EoteLayers *l,int x,int y,int back)
+{
+    int f=(M+y-(back?l->dy:0))*STRIDE+M+x-(back?l->dx:0);
+    int r=M+y-(back?l->bdy:0),b=r*STRIDE+M+x-(back?l->row_dx[r]:0),s=y*MAXW+x;
+    uint32_t c;
+    if((c=l->sprites[1][s])!=0||(c=l->foreground[1][f])!=0||(c=l->background[1][b])!=0||
+       (c=l->sprites[0][s])!=0||(c=l->foreground[0][f])!=0||(c=l->background[0][b])!=0)return c;
+    return l->backdrop[y];
+}
+static double now_ms(void)
+{struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (double)t.tv_sec*1e3+(double)t.tv_nsec/1e6;}
+
+void eote_layers_frame(const SegaCDRender *r,const GVDP *v,const uint32_t *picture,uint64_t frame)
+{
+    EoteLayers *l=&layer;
+    int x0=-1,y0=-1,x1=-1,y1=-1,reason=-1,wpx=0,hpx=0,steps=0,jumps=0;uint64_t differ=0,cmp=0,uneq=0;double ms=0;
+    ++frames;l->ok=0;l->cut=1;l->dx=l->dy=l->bdy=0;
+    if(!picture||!r||!r->scene||lines!=LINES)reason=NO_PICTURE;
+    else if(r->width>MAXW)reason=WIDTH;
+    else if(!(v->reg[1]&0x40u))reason=DISPLAY;
+    else if(changed_registers)reason=REGISTERS;
+    else if(v->reg[12]&8u)reason=SHADOW;
+    else if(changed_vscroll)reason=VSCROLL;
+    else {
+        double t=now_ms();reason=build(r,v,l,&wpx,&hpx,&steps,&jumps);ms=now_ms()-t;
+        time_sum+=ms;if(ms>time_max)time_max=ms;
+    }
+    if(reason<0) {
+        for(int y=0;y<LINES;++y)for(unsigned x=0;x<r->width;++x) {
+            uint32_t want=picture[(size_t)y*r->width+x];
+            if(!((pixel(l,(int)x,y,0)^want)&0xffffffu))continue;
+            if(!differ){x0=x1=(int)x;y0=y;}
+            if((int)x<x0)x0=(int)x;
+            if((int)x>x1)x1=(int)x;
+            y1=y;++differ;
+            /* A few pixels of a pattern that the game replaced while the
+             * picture was being drawn: they go on top as they are. */
+            if(differ<=MOST_PATCHED)l->sprites[1][y*MAXW+(int)x]=want|0xff000000u;
+        }
+        if(differ>MOST_PATCHED)reason=DIFFERENT;
+        else if(differ){++patched;patched_pixels=(int)differ>patched_pixels?(int)differ:patched_pixels;}
+    }
+    if(reason<0) {
+        l->ok=1;++good;cuts+=l->cut;jump_rows+=(unsigned)jumps;
+        if(!l->cut&&(l->dx||l->dy||l->bdy||steps>1)) {
+            /* moved back by their steps the planes must show the last picture */
+            ++moving;
+            for(int y=0;y<LINES;++y)for(unsigned x=0;x<r->width;++x) {
+                size_t i=(size_t)y*MAXW+x;
+                if((before.sprite[i]|sprite_line[i])&0x40u)continue;
+                ++cmp;uneq+=((pixel(l,(int)x,y,1)^before.picture[i])&0xffffffu)!=0;
+            }
+            compared+=cmp;unequal+=uneq;
+        }
+        before.ok=1;before.x=l->x;before.y=l->y;before.by=l->by;before.wpx=wpx;before.hpx=hpx;before.width=r->width;
+        memcpy(before.row_x,l->row_x,sizeof before.row_x);memcpy(before.sprite,sprite_line,sizeof before.sprite);
+        for(int y=0;y<LINES;++y)memcpy(before.picture+y*MAXW,picture+(size_t)y*r->width,r->width*sizeof *picture);
+    } else {before.ok=0;++why[reason];}
+    if(csv)fprintf(csv,"%llu,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%llu,%llu,%.3f,%d,%d,%d,%d,%d,%d\n",(unsigned long long)frame,l->ok,reason,l->cut,
+        l->dx,l->dy,l->bdy,steps,jumps,(unsigned long long)differ,(unsigned long long)cmp,(unsigned long long)uneq,ms,x0,y0,x1,y1,vram_line,changed_palette);
+}
+void eote_layers_report(void)
+{
+    if(!frames)return;
+    printf("[LAYERS] frames %llu, exact layers %llu, cuts %llu\n",(unsigned long long)frames,
+        (unsigned long long)good,(unsigned long long)cuts);
+    for(int i=0;i<REASONS;++i)if(why[i])printf("[LAYERS]   without: %s %llu\n",reason_name[i],(unsigned long long)why[i]);
+    printf("[LAYERS]   of the exact ones, a few pixels patched: %llu (most %d)\n",(unsigned long long)patched,patched_pixels);
+    uint64_t built=good+why[DIFFERENT]+why[LEVEL]+why[ROWS_UNEVEN]+why[MODE];
+    printf("[LAYERS] moved back one step: %llu frames, %.4f %% of the pixels differ from the last picture; background rows that jump %llu\n",
+        (unsigned long long)moving,compared?100.0*(double)unequal/(double)compared:0.0,(unsigned long long)jump_rows);
+    printf("[LAYERS] building: %.2f ms a frame, longest %.2f\n",built?time_sum/(double)built:0.0,time_max);
+    if(csv){fclose(csv);csv=NULL;}
+}

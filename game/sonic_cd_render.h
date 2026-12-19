@@ -25,6 +25,11 @@ typedef struct {
 int segacd_render_scanline(const SegaCDRender *render, const GVDP *vdp,
                            unsigned line, uint32_t *argb, size_t pixels);
 
+/* The sprites of one line alone, into render->sprite_line: palette and colour
+ * in bits 0-5, bit 6 opaque, bit 7 high priority; first sprite wins. */
+void segacd_render_sprites(const SegaCDRender *render, const GVDP *vdp,
+                           unsigned line, int left_margin);
+
 /* Keep the native SAT during level initialization, using the engine's raster
  * slice renderer for the surrounding scenery. A NULL world selects the time
  * warp's repeating 40-column background rather than a level layout. The slice

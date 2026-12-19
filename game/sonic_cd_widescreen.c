@@ -1,4 +1,5 @@
 #include "sonic_cd_widescreen.h"
+#include "eote_layers.h"
 #include "sonic_cd_render.h"
 #include "sonic_cd_view.h"
 #include "program_inputs.h"
@@ -170,6 +171,15 @@ static void raster(void *user, const SegaCDMachine *machine, unsigned line)
                              w->pixels+(size_t)line*w->width,w->width))
             ++w->expanded_rows;
     }
+    if (eote_layers_wanted()) {
+        eote_layers_line(line,&machine->vdp);
+        if (line==223) {
+            int stage=w->active_scene>=0 && w->expanded_rows==224;
+            SegaCDRender render={&w->world,stage?&w->scenes[w->active_scene].scene:NULL,
+                                  w->width,w->sprite_line,w->width};
+            eote_layers_frame(&render,&machine->vdp,stage?w->pixels:NULL,machine->frames);
+        }
+    }
     if (line==223) {
         w->frame_ready=w->expanded_rows==224;
         w->completed_frame=machine->frames+1;
@@ -305,6 +315,7 @@ int segacd_widescreen_restored(SegaCDWidescreen *w, unsigned spawn_margin)
     w->pending=0;w->active_scene=-1;w->frame_ready=0;w->refresh_waiting=0;
     w->minimum_scene_serial=w->serial+1;
     w->restored_margin=spawn_margin;w->restored=1;
+    eote_layers_forget();
     return 1;
 }
 
