@@ -231,7 +231,7 @@ static void build_sprites(const SegaCDRender *r,const GVDP *v,EoteLayers *l,cons
         if(x-(dx<0?0:dx)>=(int)r->width||x+w-(dx<0?dx:0)<=0||y-(dy<0?0:dy)>=LINES||y+h-(dy<0?dy:0)<=0)continue;
         if(l->sprite_count==EOTE_SPRITES){++too_many;break;}
         int k=l->sprite_count++,high=(p->tile_attribute&0x8000u)!=0;
-        l->sprite[k]=(EoteSprite){(int16_t)x,(int16_t)y,(int16_t)w,(int16_t)h,(int16_t)dx,(int16_t)dy,high};
+        l->sprite[k]=(EoteSprite){(int16_t)x,(int16_t)y,(int16_t)w,(int16_t)h,(int16_t)dx,(int16_t)dy,high,p->hud_slot};
         uint32_t *cell=l->atlas+(size_t)(k/EOTE_CELLS_A_ROW)*EOTE_CELL*EOTE_ATLAS+(k%EOTE_CELLS_A_ROW)*EOTE_CELL;
         for(int cy=0;cy<EOTE_CELL;++cy) {
             uint32_t *out=cell+(size_t)cy*EOTE_ATLAS;
@@ -287,6 +287,13 @@ static void soften(EoteLayers *l)
      * falls (the camera's limit is 16). More blur would only be uglier. */
     static const double top[]={0,32,64,83,102};
     speed_x=l->cut?0:follow(speed_x,l->dx);speed_y=l->cut?0:follow(speed_y,l->dy);
+    /* For still softening (eote_pictures.c): gone from 1.5 pixels a frame on,
+     * never faster than in six frames. */
+    static float still=1;
+    double fastest=abs(l->dx)>abs(l->dy)?abs(l->dx):abs(l->dy),rest=1-part_of(fastest,0,1.5);
+    l->still_before=still;
+    still+=(float)(rest-still>1/6.0?1/6.0:rest-still<-1/6.0?-1/6.0:rest-still);
+    l->still=still;
     double amount_x=most[soften_level]*part_of(speed_x,2,7)+(top[soften_level]-most[soften_level])*part_of(speed_x,7,15);
     double amount_y=most[soften_level]*part_of(speed_y,3,9)+(top[soften_level]-most[soften_level])*part_of(speed_y,9,15);
     for(int i=0;i<ROWS;++i)if(l->dx) { /* a background row's share of the ground's speed */

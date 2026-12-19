@@ -25,6 +25,8 @@ static const char *const smooth_names[]={"60 a second","Display rate"};
 static const char *const processor_names[]={"Original","Fast"};
 static const char *const soften_names[]={"Off","Blur 25 %","Blur 50 %","Paler 35 %","Paler 55 %"};
 static const char *const soften_keys[]={"Off","Blur25","Blur50","Paler35","Paler55"};
+static const char *const still_names[]={"Off","30 %","40 %","50 %"};
+static const int still_percent[]={0,30,40,50};
 static const char *const ramp_names[]={"Original","Calm"};
 static char note[160];
 static Uint32 note_until;
@@ -40,6 +42,8 @@ static const RecompRuntimeUiItem items[]={
      RECOMP_RUNTIME_UI_CHOICE,0,1,1,smooth_names,2,NULL},
     {"eote.soften","Comfort","Speed softening","Calmer ground when Sonic runs fast",
      RECOMP_RUNTIME_UI_CHOICE,0,4,1,soften_names,5,NULL},
+    {"eote.still","Comfort","Still softening","Standing as soft as moving looks",
+     RECOMP_RUNTIME_UI_CHOICE,0,3,1,still_names,4,NULL},
     {"eote.processor","Comfort","Processor","Fast: no lost pictures in busy levels",
      RECOMP_RUNTIME_UI_CHOICE,0,1,1,processor_names,2,NULL},
     {"eote.music_loop","Comfort","Music loop","Smooth: no fade or gap in zone songs",
@@ -86,6 +90,7 @@ static void load_choices(void)
             eote_music_loop_enable(strcmp(value,"Original")!=0);
         else if(!strcmp(key,"SmoothMotion"))eote_pictures_enable(strcmp(value,"Off")!=0);
         else if(!strcmp(key,"Processor"))eote_processor_fast(strcmp(value,"Original")!=0);
+        else if(!strcmp(key,"StillSoftening"))eote_pictures_still(atoi(value));
         else if(!strcmp(key,"SpeedSoftening")) {
             for(int i=0;i<5;++i)if(!strcmp(value,soften_keys[i]))eote_layers_soften(i);
         } else if(!strcmp(key,"RampBackground"))eote_ramp_calm(strcmp(value,"Original")!=0);
@@ -97,9 +102,9 @@ static void save_choices(void)
     char text[512],number[16];
     if(!ini[0])return;
     if(slot==EOTE_SLOT_UNDO)snprintf(number,sizeof number,"undo");else snprintf(number,sizeof number,"%d",slot);
-    int n=snprintf(text,sizeof text,"# Easy on the Eyes: choices of the F1 menu\nStateSlot = %s\nMusicLoop = %s\nRampBackground = %s\nSmoothMotion = %s\nProcessor = %s\nSpeedSoftening = %s\n",
+    int n=snprintf(text,sizeof text,"# Easy on the Eyes: choices of the F1 menu\nStateSlot = %s\nMusicLoop = %s\nRampBackground = %s\nSmoothMotion = %s\nProcessor = %s\nSpeedSoftening = %s\nStillSoftening = %d\n",
         number,loop_names[eote_music_loop_enabled()?1:0],ramp_names[eote_ramp_is_calm()?1:0],eote_pictures_enabled()?"On":"Off",processor_names[eote_processor_is_fast()?1:0],
-        soften_keys[eote_layers_soften_level()]);
+        soften_keys[eote_layers_soften_level()],eote_pictures_still_percent());
     if(n>0&&!segacd_atomic_file_store(ini,text,(size_t)n))show("Could not save the settings");
 }
 
@@ -110,6 +115,9 @@ static int get(const char *key,int *value)
     else if(is(key,"eote.music_loop"))*value=eote_music_loop_enabled()?1:0;
     else if(is(key,"eote.smooth"))*value=eote_pictures_enabled()?1:0;
     else if(is(key,"eote.processor"))*value=eote_processor_is_fast()?1:0;
+    else if(is(key,"eote.still")) {
+        int p=eote_pictures_still_percent();*value=p<15?0:p<35?1:p<45?2:3;
+    }
     else if(is(key,"eote.soften"))*value=eote_layers_soften_level();
     else if(is(key,"eote.ramp"))*value=eote_ramp_is_calm()?1:0;
     else return 0;
@@ -121,6 +129,7 @@ static int set(const char *key,int value)
     else if(is(key,"eote.music_loop")&&(value==0||value==1))eote_music_loop_enable(value);
     else if(is(key,"eote.smooth")&&(value==0||value==1))eote_pictures_enable(value);
     else if(is(key,"eote.processor")&&(value==0||value==1))eote_processor_fast(value);
+    else if(is(key,"eote.still")&&value>=0&&value<=3)eote_pictures_still(still_percent[value]);
     else if(is(key,"eote.soften")&&value>=0&&value<=4)eote_layers_soften(value);
     else if(is(key,"eote.ramp")&&(value==0||value==1))eote_ramp_calm(value);
     else return 0;
@@ -147,7 +156,8 @@ static int look(const char *key)
         return eote_music_loop_enabled()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     if(is(key,"eote.smooth"))return eote_pictures_enabled()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     if(is(key,"eote.processor"))return eote_processor_is_fast()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
-    if(is(key,"eote.soften"))return eote_layers_soften_level()==3?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
+    if(is(key,"eote.still"))return eote_pictures_still_percent()==0?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
+    if(is(key,"eote.soften"))return eote_layers_soften_level()==0?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     if(is(key,"eote.ramp"))return eote_ramp_is_calm()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     return RECOMP_RUNTIME_UI_LOOK_THEME;
 }
@@ -167,7 +177,7 @@ static void start(SegaCDMachine *machine,const char *backup_path,const char *set
         snprintf(ini,sizeof ini,"easy-on-the-eyes.ini");
     if(n<0||(size_t)n>=sizeof ini)ini[0]=0;
     if(!eote_slots_init(backup_path))fprintf(stderr,"[SLOTS] no folder for save states\n");
-    eote_layers_soften(3);eote_pictures_start();eote_processor_start();load_choices();refresh_names();
+    eote_layers_soften(0);eote_pictures_start();eote_processor_start();load_choices();refresh_names();
 }
 static void stop(void)
 {

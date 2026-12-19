@@ -20,7 +20,7 @@ enum { EOTE_LAYER_MARGIN=24, EOTE_LAYER_MAX_WIDTH=512, EOTE_LAYER_LINES=224,
        EOTE_LAYER_ROWS=EOTE_LAYER_LINES+2*EOTE_LAYER_MARGIN,
        EOTE_LAYER_STRIDE=EOTE_LAYER_MAX_WIDTH+2*EOTE_LAYER_MARGIN };
 enum { EOTE_SPRITES=256, EOTE_CELL=32, EOTE_CELLS_A_ROW=16, EOTE_ATLAS=EOTE_CELL*EOTE_CELLS_A_ROW };
-typedef struct { int16_t x,y,w,h,dx,dy; int high; } EoteSprite; /* cell n belongs to sprite n */
+typedef struct { int16_t x,y,w,h,dx,dy; int high,hud; } EoteSprite; /* cell n belongs to sprite n */
 typedef struct {
     uint64_t version;                    /* another number for every frame */
     int ok;                              /* the layers make exactly the game's picture */
@@ -30,6 +30,7 @@ typedef struct {
     int x,y,dx,dy;                       /* foreground: place of the view, step */
     int wave[EOTE_LAYER_ROWS];           /* water: how far a foreground row is off x (already in the pixels) */
     int by,bdy;                          /* background: row of line 0, step */
+    float still_before,still;            /* 1 the camera rests .. 0 it moves: last frame, this one */
     int row_x[EOTE_LAYER_ROWS];          /* background row r (by-margin+r): place of column 0 */
     int row_dx[EOTE_LAYER_ROWS];         /* its step */
     /* ARGB, 0 = transparent; [0] low, [1] high priority */

@@ -7,4 +7,9 @@ extern const SegaCDAppPictures eote_pictures;
 void eote_pictures_start(void);          /* EOTE_SMOOTH=0/1 decides before the menu */
 void eote_pictures_enable(int on);
 int  eote_pictures_enabled(void);
+/* Still softening, percent: while the camera rests the picture gets a very light
+ * blur, as soft as it looks on this kind of monitor while it moves; so starting
+ * and stopping does not change the sharpness at once. EOTE_STILL=0..100 */
+void eote_pictures_still(int percent);
+int  eote_pictures_still_percent(void);
 #endif
