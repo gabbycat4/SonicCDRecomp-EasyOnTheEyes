@@ -1,6 +1,7 @@
 #include "eote_menu.h"
 #include "eote_slots.h"
 #include "eote_music_loop.h"
+#include "eote_ramp.h"
 #include "backup.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@ static char names[EOTE_SLOTS][32];     /* what the slot row shows */
 static const char *const slot_names[EOTE_SLOTS]={names[0],names[1],names[2],names[3],names[4],
     names[5],names[6],names[7],names[8],names[9]};
 static const char *const loop_names[]={"Original","Smooth"};
+static const char *const ramp_names[]={"Original","Calm"};
 static char note[160];
 static Uint32 note_until;
 
@@ -29,6 +31,8 @@ static const RecompRuntimeUiItem items[]={
      RECOMP_RUNTIME_UI_ACTION,0,0,0,NULL,0,NULL},
     {"eote.music_loop","Comfort","Music loop","Smooth: no fade or gap in zone songs",
      RECOMP_RUNTIME_UI_CHOICE,0,1,1,loop_names,2,NULL},
+    {"eote.ramp","Comfort","Ramp background","Calm: no rush on the ramp, first level",
+     RECOMP_RUNTIME_UI_CHOICE,0,1,1,ramp_names,2,NULL},
 };
 static int is(const char *key,const char *name){return key&&!strcmp(key,name);}
 
@@ -67,6 +71,7 @@ static void load_choices(void)
             if(n>=1&&n<=EOTE_SLOTS)slot=n;
         } else if(!strcmp(key,"MusicLoop")&&!getenv("EOTE_MUSIC_LOOP"))
             eote_music_loop_enable(strcmp(value,"Original")!=0);
+        else if(!strcmp(key,"RampBackground"))eote_ramp_calm(strcmp(value,"Original")!=0);
     }
     fclose(f);
 }
@@ -75,8 +80,8 @@ static void save_choices(void)
     char text[256],number[16];
     if(!ini[0])return;
     if(slot==EOTE_SLOT_UNDO)snprintf(number,sizeof number,"undo");else snprintf(number,sizeof number,"%d",slot);
-    int n=snprintf(text,sizeof text,"# Easy on the Eyes: choices of the F1 menu\nStateSlot = %s\nMusicLoop = %s\n",
-        number,loop_names[eote_music_loop_enabled()?1:0]);
+    int n=snprintf(text,sizeof text,"# Easy on the Eyes: choices of the F1 menu\nStateSlot = %s\nMusicLoop = %s\nRampBackground = %s\n",
+        number,loop_names[eote_music_loop_enabled()?1:0],ramp_names[eote_ramp_is_calm()?1:0]);
     if(n>0&&!segacd_atomic_file_store(ini,text,(size_t)n))show("Could not save the settings");
 }
 
@@ -85,6 +90,7 @@ static int get(const char *key,int *value)
 {
     if(is(key,"eote.state_slot"))*value=slot;
     else if(is(key,"eote.music_loop"))*value=eote_music_loop_enabled()?1:0;
+    else if(is(key,"eote.ramp"))*value=eote_ramp_is_calm()?1:0;
     else return 0;
     return 1;
 }
@@ -92,6 +98,7 @@ static int set(const char *key,int value)
 {
     if(is(key,"eote.state_slot")&&value>=1&&value<=EOTE_SLOTS)slot=value;
     else if(is(key,"eote.music_loop")&&(value==0||value==1))eote_music_loop_enable(value);
+    else if(is(key,"eote.ramp")&&(value==0||value==1))eote_ramp_calm(value);
     else return 0;
     save_choices();return 1;
 }
@@ -114,6 +121,7 @@ static int look(const char *key)
             slot==1?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     if(is(key,"eote.music_loop"))
         return eote_music_loop_enabled()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
+    if(is(key,"eote.ramp"))return eote_ramp_is_calm()?RECOMP_RUNTIME_UI_LOOK_USUAL:RECOMP_RUNTIME_UI_LOOK_CHANGED;
     return RECOMP_RUNTIME_UI_LOOK_THEME;
 }
 static void visibility(int open){if(open)refresh_names();}

@@ -3,6 +3,7 @@
 #include "sonic_cd_limits.h"
 #include "standalone_services.h"
 #include "eote_music_loop.h"
+#include "eote_ramp.h"
 #include "eote_state.h"
 #include "eote_slots.h"
 #include "eote_menu.h"
@@ -49,6 +50,7 @@ static void install_services(SegaCDMachine *m,const SegaCDImage *image)
 {
     segacd_standalone_services_install(m,image);
     eote_music_loop_install(m,image);
+    eote_ramp_install(m);
 }
 const SegaCDAppTitle segacd_app_title={
     "Sonic CD","v0.0.9","sonic-cd.brm","sonic-cd-settings.ini","boxart.jpg",
