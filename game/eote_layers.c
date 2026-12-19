@@ -1,4 +1,5 @@
 #include "eote_layers.h"
+#include "eote_soften.h"
 #include "sonic_cd_view.h"
 #include "genesis_dac.h"
 #include "genesis_tile_row.h"
@@ -263,6 +264,62 @@ static void build_sprites(const SegaCDRender *r,const GVDP *v,EoteLayers *l,cons
         }
     }
 }
+/* ---- speed softening ------------------------------------------------------ */
+static int soften_level;static double speed_x,speed_y;static float share[ROWS];static double soften_sum,soften_max;static uint64_t soften_frames;
+void eote_layers_soften(int level){soften_level=level<0?0:level>4?4:level;}
+int eote_layers_soften_level(void){return soften_level;}
+/* The speed that is used follows the real one without jumps: from a spring or
+ * into a wall it takes some frames, so nothing pops. */
+static double follow(double now,int step)
+{
+    double to=abs(step);
+    return to>now+1.0?now+1.0:to<now-0.5?now-0.5:to;
+}
+static double part_of(double v,double from,double to){v=(v-from)/(to-from);return v<0?0:v>1?1:v;}
+static int odd(double length){return 2*(int)(length/2+0.5)+1;}
+static void soften(EoteLayers *l)
+{
+    /* her verdict, 19 Dec: 85 % blur "awful", 50 % less strain but blurry. So a
+     * fainter blur, and the same calm without blur: less contrast. From 2 pixels
+     * a frame on, all of it from 7. Running is 6. */
+    static const double most[]={0,32,64,45,70};int paler=soften_level>=3;
+    /* Paler goes on from there: 65 and 80 % at 15, the speed shoes and free
+     * falls (the camera's limit is 16). More blur would only be uglier. */
+    static const double top[]={0,32,64,83,102};
+    speed_x=l->cut?0:follow(speed_x,l->dx);speed_y=l->cut?0:follow(speed_y,l->dy);
+    double amount_x=most[soften_level]*part_of(speed_x,2,7)+(top[soften_level]-most[soften_level])*part_of(speed_x,7,15);
+    double amount_y=most[soften_level]*part_of(speed_y,3,9)+(top[soften_level]-most[soften_level])*part_of(speed_y,9,15);
+    for(int i=0;i<ROWS;++i)if(l->dx) { /* a background row's share of the ground's speed */
+        float now=(float)abs(l->row_dx[i])/(float)abs(l->dx);if(now>1)now=1;
+        share[i]+=(now-share[i])*0.1f;
+    }
+    if(!soften_level||(amount_x<1&&amount_y<1))return;
+    double t=now_ms();int width=(int)l->width+2*M;
+    if(paler) {
+        int near_amount[ROWS],far_amount[ROWS];
+        double amount=amount_x>amount_y?amount_x:amount_y,far_y=abs(l->bdy)<speed_y?abs(l->bdy):speed_y;
+        for(int i=0;i<ROWS;++i) {
+            double own=speed_x*share[i];if(far_y>own)own=far_y;
+            near_amount[i]=(int)amount;far_amount[i]=(int)(amount*part_of(own,0.5,3));
+        }
+        eote_soften_contrast(l->foreground[0],l->foreground[1],STRIDE,width,ROWS,near_amount);
+        eote_soften_contrast(l->background[0],l->background[1],STRIDE,width,ROWS,far_amount);
+        amount_x=amount_y=0;
+    }
+    if(amount_x>=1)for(int i=0;i<ROWS;++i) {
+        eote_soften_row(l->foreground[0]+i*STRIDE,l->foreground[1]+i*STRIDE,width,odd(speed_x),(int)amount_x);
+        double own=speed_x*share[i];
+        eote_soften_row(l->background[0]+i*STRIDE,l->background[1]+i*STRIDE,width,odd(own),
+            (int)(amount_x*part_of(own,0.5,3)));
+    }
+    if(amount_y>=1) {
+        eote_soften_columns(l->foreground[0],l->foreground[1],STRIDE,width,ROWS,odd(speed_y),(int)amount_y);
+        double own=abs(l->bdy)<speed_y?abs(l->bdy):speed_y;
+        eote_soften_columns(l->background[0],l->background[1],STRIDE,width,ROWS,odd(own),
+            (int)(amount_y*part_of(own,0.5,3)));
+    }
+    t=now_ms()-t;soften_sum+=t;++soften_frames;if(t>soften_max)soften_max=t;
+}
 /* For the check: the picture at phase 1, put together from the pieces. */
 static uint64_t compare_pieces(const EoteLayers *l,const uint32_t *picture)
 {
@@ -353,6 +410,7 @@ void eote_layers_frame(const SegaCDRender *r,const GVDP *v,const uint32_t *pictu
         before.ok=1;before.x=l->x;before.y=l->y;before.by=l->by;before.wpx=wpx;before.hpx=hpx;before.width=r->width;
         memcpy(before.row_x,l->row_x,sizeof before.row_x);
         if(checking)memcpy(before.sprite,sprite_line,sizeof before.sprite);
+        soften(l);
         if(checking)for(int y=0;y<LINES;++y)memcpy(before.picture+y*MAXW,picture+(size_t)y*r->width,r->width*sizeof *picture);
     } else {eote_layers_forget();++why[reason];}
     fresh=1;
@@ -362,6 +420,7 @@ void eote_layers_frame(const SegaCDRender *r,const GVDP *v,const uint32_t *pictu
 void eote_layers_report(void)
 {
     if(!frames)return;
+    if(soften_frames)printf("[SOFTEN] %llu frames, %.2f ms each, longest %.2f\n",(unsigned long long)soften_frames,soften_sum/(double)soften_frames,soften_max);
     printf("[LAYERS] frames %llu, exact layers %llu, cuts %llu\n",(unsigned long long)frames,
         (unsigned long long)good,(unsigned long long)cuts);
     for(int i=0;i<REASONS;++i)if(why[i])printf("[LAYERS]   without: %s %llu\n",reason_name[i],(unsigned long long)why[i]);

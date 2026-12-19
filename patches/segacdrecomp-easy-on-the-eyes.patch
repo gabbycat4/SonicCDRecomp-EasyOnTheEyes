@@ -539,3 +539,52 @@ index ed627b9..ed687b2 100644
  /* Returns nonzero when the menu consumed this mapped input. While open, all
     mapped inputs are consumed, so the host must not forward game controls. */
  int segacd_presentation_ui_handle_input(SegaCDPresentationUI *ui,
+diff --git a/runner/cd/segacd_coordinator.c b/runner/cd/segacd_coordinator.c
+index d217331..b875c6f 100644
+--- a/runner/cd/segacd_coordinator.c
++++ b/runner/cd/segacd_coordinator.c
+@@ -7,6 +7,9 @@
+ /* NTSC master 53,693,175 Hz; main 68000 master/7; sub 12,500,000 Hz.
+  * PAL and hardware bus-cycle phasing need separate qualification. */
+ enum { MAIN_DENOM=53693175,MAIN_NUMER=87500000 };
++static uint64_t main_numer=MAIN_NUMER;
++void segacd_coordinator_main_speed(unsigned factor)
++{main_numer=MAIN_NUMER/(factor<1u?1u:factor>8u?8u:factor);}
+ static M68kStepResult execute_cpu(SegaCDCoordinator *,unsigned,uint64_t deadline);
+ 
+ static int device_fault(const SegaCDCoordinator*c)
+@@ -78,7 +81,7 @@ static void account(SegaCDCoordinator *c,unsigned cpu,uint64_t cycles)
+          * long explicit idle/stall charges without a multiply overflow. */
+         while(cycles) {
+             uint64_t chunk=cycles>UINT32_MAX?UINT32_MAX:cycles;
+-            uint64_t scaled=chunk*MAIN_NUMER+c->main_remainder;
++            uint64_t scaled=chunk*main_numer+c->main_remainder;
+             c->time[0]+=scaled/MAIN_DENOM;c->main_remainder=scaled%MAIN_DENOM;
+             cycles-=chunk;
+         }
+@@ -270,8 +273,8 @@ static uint64_t slice_remaining(void *user)
+     uint64_t ticks=s->deadline-now;
+     if(s->which==SEGACD_SUB)return ticks;
+     /* Main runs at MAIN_NUMER/MAIN_DENOM ticks per cycle; round up. */
+-    if(ticks>UINT64_MAX/MAIN_DENOM)return UINT64_MAX/MAIN_NUMER;
+-    return (ticks*MAIN_DENOM+MAIN_NUMER-1u)/MAIN_NUMER;
++    if(ticks>UINT64_MAX/MAIN_DENOM)return UINT64_MAX/main_numer;
++    return (ticks*MAIN_DENOM+main_numer-1u)/main_numer;
+ }
+ static void slice_commit(void *user,uint64_t cycles)
+ {Slice *s=user;account(s->c,s->which,cycles);}
+diff --git a/runner/cd/segacd_coordinator.h b/runner/cd/segacd_coordinator.h
+index 12f4d8c..aa2a6d4 100644
+--- a/runner/cd/segacd_coordinator.h
++++ b/runner/cd/segacd_coordinator.h
+@@ -89,6 +89,10 @@ int segacd_coordinator_modules(SegaCDCoordinator *,SegaCDCpu,
+ /* Native function-level modules for one CPU (the arrays are copied). */
+ int segacd_coordinator_native(SegaCDCoordinator *,SegaCDCpu,
+                              const RecompModule *const *,size_t);
++/* Main processor work per unit of time: 1 original, 2..8 that many times as
++ * much (host option; between completed operations). Deliberately not a member:
++ * it is no guest state. */
++void segacd_coordinator_main_speed(unsigned factor);
+ /* Optional Main-host executable storage, under the same no-side-effect rules
+  * as host_main.fetch16. Code ranges owned by CD devices never delegate here. */
+ int segacd_coordinator_main_code_span(SegaCDCoordinator *,const uint8_t *(*)(void *,uint32_t,size_t));

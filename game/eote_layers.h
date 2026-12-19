@@ -59,6 +59,10 @@ void eote_layers_frame(const SegaCDRender *render,const GVDP *vdp,
                        const uint32_t *picture,uint64_t frame);
 /* The machine was replaced (a loaded state). */
 void eote_layers_forget(void);
+/* 0 off; 1, 2: blur along the way, 25 and 50 %; 3, 4: a paler but sharp
+ * pattern, 35 and 55 % (eote_soften.h) */
+void eote_layers_soften(int level);
+int  eote_layers_soften_level(void);
 void eote_layers_hide(void);             /* main thread: nothing to show any more */
 void eote_layers_report(void);
 #endif

@@ -44,6 +44,8 @@
         "game/eote_menu.c",
         "game/eote_layers.c",
         "game/eote_pictures.c",
+        "game/eote_processor.c",
+        "game/eote_soften.c",
         "game/sonic_cd_loading.c",
         "game/sonic_cd_world.c",
         "game/sonic_cd_view.c",

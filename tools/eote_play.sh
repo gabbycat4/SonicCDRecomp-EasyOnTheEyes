@@ -18,4 +18,11 @@ new=$(awk '/^\[/{s=$0}
 GENESIS_PRESENT_TIMING=1 SONIC_CD_LOADING_TRACE=userdata/$2-loading.jsonl \
   "$exe" --bios "$bios" --disc "$disc" --backup userdata/sonic-cd.brm --settings "$ini" > "userdata/$2.log" 2>&1
 echo "Game ended with code $?"
-grep -aE '^Input recording|^Sega CD frames=|^\[SMOOTH\]|^\[LAYERS\]' "userdata/$2.log"
+# What the recording was made with, for exact replays later.
+rec=$(sed -n 's/^Input recording: //p' "userdata/$2.log" | head -1)
+choice() { sed -n "s/^$1 = //p" userdata/easy-on-the-eyes.ini 2>/dev/null | tr 'A-Z' 'a-z'; }
+[ -n "$rec" ] && [ -f "$rec" ] && {
+  [ "$(choice RampBackground)" = original ] && echo EOTE_RAMP=original || echo EOTE_RAMP=calm
+  [ "$(choice Processor)" = original ] && echo EOTE_PROCESSOR=original || echo EOTE_PROCESSOR=fast
+} > "$rec.rules"
+grep -aE '^Input recording|^Sega CD frames=|^\[SMOOTH\]|^\[LAYERS\]|^\[PROCESSOR\]|^\[SOFTEN\]' "userdata/$2.log"

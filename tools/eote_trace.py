@@ -48,6 +48,11 @@ def main():
     if int(width) > 320:
         cmd += ['--view-width', width]
     env = dict(os.environ, LNG_TEST_HIDDEN='1', LNG_SCRIPT='wait:10;wait-ready;play')
+    if os.path.exists(rec + '.rules'):          # what the recording was made with
+        for line in open(rec + '.rules'):
+            name, _, value = line.strip().partition('=')
+            if name.startswith('EOTE_') and not env.get(name):
+                env[name] = value
     logname = out + '/run.log'
     log = open(logname, 'w')
     game = subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT)

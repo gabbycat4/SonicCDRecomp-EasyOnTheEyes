@@ -9,6 +9,7 @@
 #include "eote_menu.h"
 #include "eote_layers.h"
 #include "eote_pictures.h"
+#include "eote_processor.h"
 #include "original_inputs.h"
 #include <string.h>
 static int accept_bios(const uint8_t *bytes,size_t size)
@@ -40,6 +41,7 @@ static int view_prepare(void *v,unsigned w)
     }
     if(eote_layers_checking())segacd_widescreen_compare(v);
     eote_menu_between_frames(machine);
+    eote_processor_between_frames(machine);
     return segacd_widescreen_prepare(v,w);
 }
 static const uint32_t *view_frame(void *v,unsigned *w,unsigned *h,unsigned *p){return segacd_widescreen_frame(v,w,h,p);}

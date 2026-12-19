@@ -18,6 +18,7 @@ mkdir -p "$out/end" || exit 1
 view=(); [ "$width" -gt 320 ] && view=(--view-width "$width")
 frames=("$@"); last=${frames[-1]}; prev_f=0 prev_us=0
 echo "build=$build width=$width recording=$(basename "$rec")" | tee "$out/result.txt"
+. tools/eote_rules.sh; read_rules "$rec"
 for n in "${frames[@]}"; do
   cp -f "$rec.sav" "$out/run.brm"
   # Same settings as the session, but do not record the replay again.
@@ -25,7 +26,7 @@ for n in "${frames[@]}"; do
   extra=(); [ "$n" = "$last" ] && extra=(--wav "$out/sound.wav" --dump "$out/end")
   log=$out/run-$n.log
   t0=$(date +%s%N)
-  LNG_TEST_HIDDEN=1 LNG_SCRIPT="wait:10;wait-ready;play" timeout 1200 "$exe" --headless --frames "$n" \
+  LNG_TEST_HIDDEN=1 LNG_SCRIPT="wait:10;wait-ready;play" timeout 1200 env "${rules[@]}" "$exe" --headless --frames "$n" \
     "${view[@]}" --bios "$bios" --disc "$disc" --backup "$out/run.brm" --settings "$out/run.ini" \
     --replay "$rec" "${extra[@]}" > "$log" 2>&1
   rc=$?
